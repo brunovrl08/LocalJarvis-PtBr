@@ -1,0 +1,7 @@
+{
+  "temas": [["Brasil", "Brasil"], ["Jogos", "jogos lançamentos"], ["Tecnologia", "tecnologia"]],
+  "apelidos": {"bsb": "Brasília"},
+  "sites": {"meu blog": "https://exemplo.com"},
+  "modo_jogo": ["Steam"],
+  "linguagem": ""
+}

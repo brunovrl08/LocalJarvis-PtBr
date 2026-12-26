@@ -1,0 +1,9 @@
+# Só vai para o GitHub o que está liberado aqui embaixo.
+# Chaves, conversas, contatos, memórias e tudo o mais ficam de fora, mesmo copiados para cá por engano.
+*
+!.gitignore
+!README.md
+!COMANDOS.md
+!jarvis.py
+!pessoal.exemplo.json
+!LICENSE
