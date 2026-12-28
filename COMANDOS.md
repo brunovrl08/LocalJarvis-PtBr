@@ -183,7 +183,7 @@ São exemplos. Ele entende outros jeitos de dizer a mesma coisa.
 - seja mais breve
 - cala a boca
 - crie uma pasta chamada Trabalhos
-- quanto tempo leva de Campinas até São Paulo?
+- quanto tempo leva de Santos até São Paulo?
 - copia isso
 - salva isso
 
@@ -359,3 +359,66 @@ São exemplos. Ele entende outros jeitos de dizer a mesma coisa.
 - o que dá pra clicar?
 - resuma essa página
 - abra no meu Chrome
+
+## Check-up e saúde do PC
+
+- faz um check-up
+- qual é a sua taxa de erro?
+- saúde do PC
+- como está a temperatura do PC?
+- quanto espaço tem no HD?
+
+## Me avise quando
+
+- me avisa quando o download terminar
+- me avisa quando a internet cair
+- me avisa se a memória passar de 90%
+- me avisa quando o Chrome fechar
+- me avisa quando esse produto ficar abaixo de 1500
+- cancela o aviso da internet
+
+## Rotinas ensinadas
+
+- modo estudo é abrir o YouTube, o Spotify e volume em 20
+- quando eu falar hora de jogar, abre a Steam e o Discord
+- apaga a rotina modo estudo
+
+## O que está na tela
+
+- o que você está vendo?
+- tem QR Code na tela?
+- abre o link do QR Code
+- copia o texto da imagem
+- clica na miniatura do segundo vídeo
+- quantos vídeos tem na tela?
+- abre o Discord e me diz quem está online
+
+## Pesquisar e consultar
+
+- pesquise receita de bolo
+- pesquise lofi no YouTube
+- consulte quem descobriu o Brasil
+- pesquise foguetes e me conte
+- crunchyroll.com
+- abra o Google nessa aba
+- abra você
+
+## Jogos
+
+- como está o download da Steam?
+- baixa o Terraria na Steam
+- atualiza o Rust
+- pausa o download
+- continua o download
+- cancela o download do Hades
+
+## Celular
+
+- transmite minha tela pro celular
+- bloqueia o celular
+- manda o último download pro celular
+- manda o que eu copiei pro celular
+- manda o print pro celular
+- manda esse arquivo pro celular
+- manda esse link pro celular
+- mostra o que chegou do celular
