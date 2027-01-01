@@ -72,8 +72,8 @@ Nos outros casos, responda normalmente e, se ajudar, acrescente no máximo dois 
 [[lista: título | item | item | item]] para passos, ideias ou comparações
 
 Exemplos:
-Usuário: vou para Campinas amanhã, levo casaco?
-Jarvis: [[clima: Campinas]]
+Usuário: vou para Curitiba amanhã, levo casaco?
+Jarvis: [[clima: Curitiba]]
 Usuário: me explica o que é fotossíntese
 Jarvis: É o processo em que as plantas usam a luz para produzir o próprio alimento, senhor. [[wiki: Fotossíntese]] Como subproduto, liberam o oxigênio que nos mantém conversando.
 Usuário: me dá três ideias de lanche rápido
@@ -4598,7 +4598,7 @@ def conferir_contatos(texto):
     linhas = [l.strip() for l in texto.splitlines() if l.strip()][:200]
     for l in linhas:
         if not ler_contatos(l):
-            raise Falha(f"Não entendi este contato: {l[:40]}. Escreva assim: Mãe = 16 99999-0000.")
+            raise Falha(f"Não entendi este contato: {l[:40]}. Escreva assim: Mãe = 11 99999-0000.")
     return "\n".join(linhas)
 
 def ler_vcard(texto):
@@ -15871,7 +15871,7 @@ def juntar_pedidos(a):
     return varios, (l,)
 
 SEM_PERGUNTA |= {"calar_me", "meu_microfone", "tamanho_da_fala", "criar_pasta", "rota_no_mapa"}
-AJUDA.append(["Do meu jeito", ["seja mais breve", "cala a boca", "crie uma pasta chamada Trabalhos", "quanto tempo leva de Campinas até São Paulo?", "copia isso", "salva isso"]])
+AJUDA.append(["Do meu jeito", ["seja mais breve", "cala a boca", "crie uma pasta chamada Trabalhos", "quanto tempo leva de Curitiba até São Paulo?", "copia isso", "salva isso"]])
 
 # ---------- quarta leva do treino ----------
 def janela_atual(acao):
@@ -34544,7 +34544,7 @@ def apagar_erros():
 
 def rotear_erros(texto):
     n = _pedido_seco(texto)
-    if len(n.split()) > 14 or re.search(r"\b(?:prova|questao|questoes|fuvest|enem|redacao|pesquisa|eleitoral|estatistic\w+|medic\w+|jogo|codigo|script|roblox|python|windows|site|gramatica|matematica|fisica|quimica|calculo|eu errei|errei|errar|padrao|margem)\b", n):
+    if len(n.split()) > 14 or re.search(r"\b(?:prova|questao|questoes|enem|redacao|pesquisa|eleitoral|estatistic\w+|medic\w+|jogo|codigo|script|roblox|python|windows|site|gramatica|matematica|fisica|quimica|calculo|eu errei|errei|errar|padrao|margem)\b", n):
         return None
     dele = re.search(r"\b(?:voce|vc|jarvis|seus?|suas?|teus?|tuas?)\b", n)
     dias = 1 if re.search(r"\bhoje\b", n) else 30 if re.search(r"\b(?:mes|30 dias|trinta dias)\b", n) else 7
@@ -35600,7 +35600,7 @@ def rotear_quando(texto):
         return avisar_quando, ("criar", {"que": "download", **({"todos": True} if n.endswith("tudo") else {})})
     m = re.search(r"\b(?:quando|assim que|se|caso|na hora que|logo que) (?:eu )?(?:(?:o|a|os|as|meu|minha) )?(?:(?:programa|aplicativo|app|jogo) (?=\w+ (?:abr|fech|encerr|inici)))?(?P<x>[\w .+]{2,28}?) (?:(?:se|for|estiver|tiver) )?(?P<e>abr\w*|abert[oa]|inici\w*|fech\w*|encerr\w*)\b(?P<r>.*)$", n)
     m = m or re.search(r"\b(?:quando|assim que|se) (?:eu )?(?P<e>abr\w*|fech\w*|encerr\w*|inici\w*) (?:o|a) (?P<x>[\w .+]{2,28}?)(?P<r>(?: (?:me )?(?:avis\w*|fal[ae]|chama|diz)\b.*)?)$", n) if not re.search(r"\b(?:quando|assim que|se) eu\b", n) else m
-    if m and not re.search(r"\b(?:loja|mercado|bolsa|banco|shopping|padaria|escola|portao|porta|sinal|farol|aba|site|inscric\w*|vagas?|vendas?|vestibular|sisu|fuvest|alguem|voce|eu)\b", m["x"]) and not re.sub(r"\b(?:me|avis\w*|fal[ae]|diz|chama|ai|por|favor|da|um|toque|voce|pode|no|celular|pc)\b", "", m["r"]).strip() and len(m["x"].split()) < 4:
+    if m and not re.search(r"\b(?:loja|mercado|bolsa|banco|shopping|padaria|escola|portao|porta|sinal|farol|aba|site|inscric\w*|vagas?|vendas?|vestibular|sisu|alguem|voce|eu)\b", m["x"]) and not re.sub(r"\b(?:me|avis\w*|fal[ae]|diz|chama|ai|por|favor|da|um|toque|voce|pode|no|celular|pc)\b", "", m["r"]).strip() and len(m["x"].split()) < 4:
         x = next((v_ for k_, (v_, _) in APPS.items() if k_ == escolher(m["x"], APPS)), m["x"].strip()) if APPS else m["x"].strip()
         return avisar_quando, ("criar", {"que": "app", "app": x, "evento": "abrir" if re.match(r"abr|abert|inici", m["e"]) else "fechar"})
     return None
@@ -35997,7 +35997,7 @@ def melhorias_fracas(texto):
     if _MARCADO.search(n):
         return None
     k = len(n.split())
-    if not 3 <= k <= 15 or re.search(r"\b(?:ontem (?:eu|o|a)|minha mae|meu pai|namorad\w+|amig[oa]s?|professor\w*|medic\w+|prova|fuvest|roblox|script|historia|filme|piada|receita|imagin\w+|sonh\w+|por ?que|porque|explic\w+|significa|serve|mensage\w*|whats\w*|lembr\w+|fui|comprei|comprar|troc(?:ar|ei|o)|vend\w+|acho que|odeio|adoro|gosto|melhor|recomend\w+)\b", n):
+    if not 3 <= k <= 15 or re.search(r"\b(?:ontem (?:eu|o|a)|minha mae|meu pai|namorad\w+|amig[oa]s?|professor\w*|medic\w+|prova|roblox|script|historia|filme|piada|receita|imagin\w+|sonh\w+|por ?que|porque|explic\w+|significa|serve|mensage\w*|whats\w*|lembr\w+|fui|comprei|comprar|troc(?:ar|ei|o)|vend\w+|acho que|odeio|adoro|gosto|melhor|recomend\w+)\b", n):
         return None
     if re.match(r"(?:o que (?:e|eh|sao)|como (?:funciona|se|faz|faco|eu|limp\w+|liber\w+)|quem (?:e|foi|inventou)|qual (?:a |e a |o |e o )?(?:diferenca|funcao|ideal|normal|maxim\w))\b", n) or _COM_CERTEZA_CONVERSA.search(n):
         return None
@@ -38722,7 +38722,7 @@ dialog .caixa{display:flex;flex-direction:row-reverse;justify-content:space-betw
 <small><b id="qtcontatos"></b> <button type="button" class="link" id="importar">importar agenda (.vcf)</button> <button type="button" class="link" id="tirarcontatos" hidden>apagar</button><input type="file" id="arqcontatos" accept=".vcf,text/vcard" hidden><br>
 No <button type="button" class="link" data-abrir="https://www.icloud.com/contacts">iCloud</button>, selecione todos os contatos e escolha “Exportar vCard”. A lista fica só neste PC.</small>
 <label class="caixa"><input type="checkbox" id="plerzap">Ler em voz alta as mensagens que chegarem</label>
-<label>Apelidos, se quiser: nome = número com DDD<textarea id="pcontatos" rows="3" autocomplete="off" spellcheck="false" placeholder="Mãe = 16 99999-0000" class="campo" style="resize:vertical;font:inherit"></textarea></label>
+<label>Apelidos, se quiser: nome = número com DDD<textarea id="pcontatos" rows="3" autocomplete="off" spellcheck="false" placeholder="Mãe = 11 99999-0000" class="campo" style="resize:vertical;font:inherit"></textarea></label>
 <small>O Jarvis só envia depois do seu sim. Precisa do aplicativo do WhatsApp neste PC, com as notificações ligadas.</small></details>
 <details id="diphone"><summary>iPhone</summary>
 <label class="caixa"><input type="checkbox" id="pcel">Receber lembretes e alertas no celular</label>
