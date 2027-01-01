@@ -2,6 +2,8 @@
 
 São exemplos. Ele entende outros jeitos de dizer a mesma coisa.
 
+A lista é da versão **3.1**. No [Jarvis Lite](README.md#jarvis-lite), parte destes comandos não existe.
+
 ## Dia a dia
 
 - bom dia
@@ -183,7 +185,7 @@ São exemplos. Ele entende outros jeitos de dizer a mesma coisa.
 - seja mais breve
 - cala a boca
 - crie uma pasta chamada Trabalhos
-- quanto tempo leva de Santos até São Paulo?
+- quanto tempo leva de Curitiba até São Paulo?
 - copia isso
 - salva isso
 
@@ -422,3 +424,52 @@ São exemplos. Ele entende outros jeitos de dizer a mesma coisa.
 - manda esse arquivo pro celular
 - manda esse link pro celular
 - mostra o que chegou do celular
+
+## Achar pelo desenho
+
+- clica na engrenagem
+- clica nos três pontinhos
+- clica no sininho
+- clica na lixeira
+- clica na lupa de cima
+- clica no segundo coração
+- onde está a engrenagem?
+
+## Uma coisa dentro da outra
+
+- abra o YouTube do Google
+- abra as configurações do Discord
+- abra a biblioteca da Steam
+- abra o spam do Gmail
+- no Spotify, abra as músicas curtidas
+- abra o WhatsApp do navegador
+- feche o YouTube do navegador
+
+## Comandos longos
+
+- abra o YouTube, depois vá para a segunda aba
+- abra o Discord, espere 5 segundos e minimize ele
+- primeiro abra o Spotify, depois toque Queen e por último abaixe o volume
+- abra o Gmail e vá no spam
+- abra o Word e o Excel e coloque um do lado do outro
+
+## Marcar para depois
+
+- abre o YouTube às 20h
+- daqui a 10 minutos fecha o Discord
+- o que está marcado?
+- cancela o que está marcado
+- cancela o YouTube das 20h
+- cancela tudo que está marcado
+
+## Aumentar e abaixar o volume
+
+- aumenta o volume em 10 (soma 10)
+- abaixa o volume em 10 (tira 10)
+- aumenta o volume para 10 (deixa em 10)
+
+## Versão e atualização
+
+- verifique atualizações
+- qual é a sua versão?
+- abra as notas da versão
