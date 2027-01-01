@@ -1,3 +1,4 @@
+#@@ base/inicio.py
 """Jarvis: assistente para Windows. Só usa a biblioteca padrão.
 
 Instalar:  python jarvis.py --instalar
@@ -14,7 +15,28 @@ for _guarda, _quantas in (("_MAXCACHE", 6000), ("_MAXCACHE2", 3000)):  # são ma
         setattr(re, _guarda, _quantas)
 
 PORTA = 8765
-PASTA = os.path.join(os.path.expanduser("~"), "Jarvis")
+VERSAO = "3.1"  # mude aqui antes de publicar: tem de ser igual ao número da versão no GitHub
+REPOSITORIO = "brunovrl08/LocalJarvis-PtBr"
+_ONDE_ESTOU = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share"), "Jarvis", "pasta.txt")
+
+def _achar_pasta():
+    """Onde o Jarvis mora: a pasta de onde ele abriu, a que foi escolhida na instalação ou a de sempre."""
+    escolhida = os.environ.pop("JARVIS_PASTA", "")  # só o instalador e a atualização usam
+    if os.path.isabs(escolhida):
+        return os.path.normpath(escolhida)
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isfile(os.path.join(aqui, "habilidades", "ordem.txt")):
+        return aqui
+    try:
+        with open(_ONDE_ESTOU, encoding="utf-8") as f:
+            p = f.read().strip()
+        if os.path.isfile(os.path.join(p, "jarvis.py")):
+            return os.path.normpath(p)
+    except (OSError, ValueError):
+        pass
+    return os.path.join(os.path.expanduser("~"), "Jarvis")
+
+PASTA = _achar_pasta()
 CONFIG = os.path.join(PASTA, "config.json")
 NOTAS = os.path.join(PASTA, "notas.json")
 SEM_JANELA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -50,8 +72,8 @@ Nos outros casos, responda normalmente e, se ajudar, acrescente no máximo dois 
 [[lista: título | item | item | item]] para passos, ideias ou comparações
 
 Exemplos:
-Usuário: vou para Santos amanhã, levo casaco?
-Jarvis: [[clima: Santos]]
+Usuário: vou para Campinas amanhã, levo casaco?
+Jarvis: [[clima: Campinas]]
 Usuário: me explica o que é fotossíntese
 Jarvis: É o processo em que as plantas usam a luz para produzir o próprio alimento, senhor. [[wiki: Fotossíntese]] Como subproduto, liberam o oxigênio que nos mantém conversando.
 Usuário: me dá três ideias de lanche rápido
@@ -103,6 +125,7 @@ def disco():
     return 100 * d.used / d.total
 
 
+#@@ base/utilidades.py
 # ---------- utilidades ----------
 _CONFIG_BOA = [""]
 
@@ -197,6 +220,7 @@ def cidade_padrao(nome):
         gravar_config(c)
     return lugar
 
+#@@ conversa/clima_noticias_e_cotacao.py
 # ---------- ferramentas: cada uma devolve a fala e o pop-up ----------
 CEU = {0: ("céu limpo", "sol"), 1: ("poucas nuvens", "sol"), 2: ("céu parcialmente nublado", "parcial"),
        3: ("céu nublado", "nuvem"), 45: ("neblina", "nevoa"), 48: ("neblina", "nevoa")}
@@ -469,6 +493,7 @@ def conta(expressao):
     return {"fala": f"O resultado é {r}, senhor.", "cartao": {
         "tipo": "conta", "chave": "conta", "titulo": "cálculo", "conta": bonita, "resultado": r}}
 
+#@@ windows/abrir_basico.py
 # ---------- abrir sites e programas (só por ordem direta sua, nunca pela IA) ----------
 SITES = {"youtube": "https://www.youtube.com", "google": "https://www.google.com", "gmail": "https://mail.google.com",
          "whatsapp": "https://web.whatsapp.com", "chatgpt": "https://chatgpt.com", "claude": "https://claude.ai",
@@ -492,6 +517,7 @@ def atalhos():
                     achados[simples(nome)] = os.path.join(pasta, a)
     return achados
 
+#@@ entender/roteador_base.py
 # ---------- roteador: reconhece pedidos comuns sem esperar a IA ----------
 FIM = r"(?:\s+(?:hoje|agora|amanha|depois de amanha|neste momento|nesse momento|essa semana|esta semana|por favor|jarvis|senhor))*\s*$"
 UNIDADE = {"segundo": 1, "minuto": 60, "hora": 3600}
@@ -602,6 +628,7 @@ def rotear(texto):
         return wiki, (texto[m.start(1):],)
     return None
 
+#@@ conversa/ia_base.py
 # ---------- a IA ----------
 def frases(texto):
     """Separa em frases sem quebrar em '3.5' ou 'Dr. Silva'."""
@@ -629,30 +656,75 @@ def corpo_ia(mensagens, sistema=None, **opcoes):
         d["think"] = False
     return d
 
+def achar_ollama():
+    """No PATH ou nas pastas em que o instalador dele costuma ficar: aberto pelo atalho, o PATH pode vir incompleto."""
+    exe = shutil.which("ollama")
+    if exe:
+        return exe
+    for base, resto in (("LOCALAPPDATA", ("Programs", "Ollama")), ("ProgramFiles", ("Ollama",))):
+        c = os.path.join(os.environ.get(base) or "", *resto, "ollama.exe")
+        if os.environ.get(base) and os.path.isfile(c):
+            return c
+    return None
+
+_LIGANDO_IA = threading.Lock()
+ACORDA_IA = threading.Event()  # alguém precisou da IA do PC e ela não respondeu
+ESPERA_OLLAMA = 60  # segundos para o Ollama abrir: com o PC acabando de ligar, 20 não bastavam
+
+def _ia_ficou(como):
+    """Muda o estado e anota no registro: antes, ela ficava desligada sem ninguém saber por quê."""
+    if ESTADO["ia"] != como:
+        print("IA do PC:", como if como != "pronta" else f"pronta ({ESTADO['modelo']})")
+    ESTADO["ia"] = como
+
 def preparar_ia():
     """Liga o Ollama e deixa o modelo carregado, para a primeira resposta não demorar."""
-    try:
-        if not porta_aberta(11434):
-            exe = shutil.which("ollama")
-            if not exe:
-                ESTADO["ia"] = "Instale o Ollama para eu conversar."
-                return
-            PROCESSO_IA["ollama"] = subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=SEM_JANELA)
-            for _ in range(40):
-                if porta_aberta(11434):
-                    break
-                time.sleep(0.5)
-        with pedir_ollama("/api/tags", prazo=10) as r:
-            nomes = [m["name"] for m in json.load(r)["models"] if "embed" not in m["name"]]
-        if not nomes:
-            ESTADO["ia"] = f"Falta o modelo. Rode: ollama pull {MODELO}"
+    with _LIGANDO_IA:  # duas tentativas juntas abririam dois Ollamas
+        try:
+            if not porta_aberta(11434):
+                exe = achar_ollama()
+                if not exe:
+                    return _ia_ficou("Instale o Ollama para eu conversar.")
+                p = PROCESSO_IA["ollama"]
+                if not p or p.poll() is not None:
+                    p = PROCESSO_IA["ollama"] = subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=SEM_JANELA)
+                fim = time.time() + ESPERA_OLLAMA
+                while not porta_aberta(11434):
+                    if p.poll() is not None and not porta_aberta(11434):
+                        return _ia_ficou(f"O Ollama abriu e fechou sozinho (código {p.returncode}). Vou tentar de novo.")
+                    if time.time() > fim:
+                        return _ia_ficou(f"O Ollama não respondeu em {ESPERA_OLLAMA} segundos. Vou tentar de novo.")
+                    time.sleep(0.5)
+            with pedir_ollama("/api/tags", prazo=10) as r:
+                nomes = [m["name"] for m in json.load(r)["models"] if "embed" not in m["name"]]
+            if not nomes:
+                return _ia_ficou(f"Falta o modelo. Rode: ollama pull {MODELO}")
+            ESTADO["modelo"] = escolher_modelo(nomes)
+            with pedir_ollama("/api/chat", corpo_ia([{"role": "user", "content": "oi"}], num_predict=1)) as r:
+                r.read()
+            _ia_ficou("pronta")
+        except Exception as e:
+            _ia_ficou(f"Não consegui ligar a IA: {e}")
+
+def cuidar_da_ia(pausas=(15, 30, 60, 120, 300), ronda=30):
+    """Se a IA do PC não ligou ou caiu no meio do uso, tenta de novo sozinho, cada vez com mais calma."""
+    falhas = mudas = 0
+    while not SAIR_JA.is_set():
+        pediram = ACORDA_IA.wait(pausas[min(falhas, len(pausas)) - 1] if falhas else ronda)
+        ACORDA_IA.clear()
+        if SAIR_JA.is_set():
             return
-        ESTADO["modelo"] = escolher_modelo(nomes)
-        with pedir_ollama("/api/chat", corpo_ia([{"role": "user", "content": "oi"}], num_predict=1)) as r:
-            r.read()
-        ESTADO["ia"] = "pronta"
-    except Exception as e:
-        ESTADO["ia"] = f"Não consegui ligar a IA: {e}"
+        if JOGO["ligado"] or ESTADO["ia"] == "ligando":  # no jogo, a placa de vídeo é do jogo
+            continue
+        if ESTADO["ia"] == "pronta":
+            falhas = 0
+            mudas = 0 if porta_aberta(11434) else mudas + 1
+            if not mudas or mudas < 2 and not pediram:
+                continue
+            _ia_ficou("O Ollama fechou no meio do uso. Vou ligar de novo.")
+        mudas = 0
+        preparar_ia()
+        falhas = 0 if ESTADO["ia"] == "pronta" else falhas + 1
 
 IA_ABERTAS = {}  # conexões em uso, para poder interromper
 
@@ -690,6 +762,7 @@ def gerar(mensagens, sistema=None, **opcoes):
         except (OSError, http.client.HTTPException, ValueError):
             if IA_ABERTAS.get(eu) is not con:
                 return  # interrompida por uma pergunta nova
+            ACORDA_IA.set()
             raise Falha("Não consegui falar com a IA, senhor. Confira se o Ollama está aberto.") from None
     finally:
         if IA_ABERTAS.get(eu) is con:
@@ -736,7 +809,7 @@ def conversar(texto, historico):
         SESSAO["agora"] = dado
         yield from eventos_de(usar(dado[0], *dado[1]))
         return
-    nova = continuar_roteiro(texto) or continuar_steam(texto) or continuar_visao(texto) or (None if no_meio_de_algo() else rotear_melhorias(texto)) or continuar_novas(texto) or (None if no_meio_de_algo() else rotear_steam(texto) or rotear_endereco(texto) or pesquise(texto)) or (None if no_meio_de_algo() or " e " in f" {_liso(texto)} " else rotear_busca_youtube(texto) or rotear_consulte(texto) or conversa_com(texto) or rotear_abas_dele(texto) or rotear_abrir_voce(texto) or rotear_visao(texto)) or (None if no_meio_de_algo() else do_proprio_jarvis(texto) or frase_inteira(texto))
+    nova = continuar_roteiro(texto) or continuar_steam(texto) or continuar_visao(texto) or (None if no_meio_de_algo() else rotear_marcado(texto) or rotear_versao(texto) or rotear_soma_volume(texto) or comando_longo(texto) or rotear_melhorias(texto) or rotear_dentro(texto)) or continuar_novas(texto) or (None if no_meio_de_algo() else rotear_steam(texto) or rotear_endereco(texto) or pesquise(texto)) or (None if no_meio_de_algo() or " e " in f" {_liso(texto)} " else rotear_busca_youtube(texto) or rotear_consulte(texto) or conversa_com(texto) or rotear_abas_dele(texto) or rotear_abrir_voce(texto) or rotear_visao(texto)) or (None if no_meio_de_algo() else do_proprio_jarvis(texto) or frase_inteira(texto))
     if nova:
         SESSAO["agora"] = nova
         try:
@@ -857,7 +930,7 @@ def responder_ia(texto, historico, sistema=None, quem="local"):
     falou, resto, usados = False, "", 0
     if quem == "gemini":
         fala = SESSAO.get("fala")
-        fonte = gerar_conversa([], historico_publico(historico) + [{"role": "user", "content": texto + (f"\n(Como eu falei, com hesitações: “{fala[:900]}”)" if fala and not particular(fala) else "")}], sistema, quem="gemini")
+        fonte = gerar_conversa([], historico_publico(historico) + [{"role": "user", "content": texto + (f"\n(Como eu falei, com hesitações: “{fala[:900]}”)" if fala and not particular(fala) else "")}], sistema, quem="gemini", rapido=SESSAO.get("motivo", "").startswith("a inteligência do computador"))  # era uma ordem: responder logo vale mais
     else:
         fonte = gerar_conversa((caber(historico) or retomar(historico)) + [{"role": "user", "content": com_contexto(texto, historico)}], None, sistema)
     for pedaco in sem_pensamento(fonte):
@@ -909,10 +982,11 @@ def responder_ia(texto, historico, sistema=None, quem="local"):
         falou = True
         yield {"frase": f}
     if not falou and not usados:
-        print("IA sem resposta para:", texto[:120])
+        print(f"IA sem resposta para um pedido de {len(texto.split())} palavras")
         yield {"erro": True}
         yield {"frase": random.choice(["Não entendi esse pedido, senhor. Pode dizer de outro jeito?", "Essa me escapou, senhor. Pode repetir com outras palavras?"])}
 
+#@@ base/confirmacao.py
 # ==================== FUNÇÕES EXTRAS ====================
 import queue, random, secrets, zlib
 
@@ -1080,6 +1154,7 @@ def confirmar(codigo, sim):
         raise Falha("A confirmação demorou demais, senhor. Peça de novo, por favor.")
     return usar(p["funcao"], *p["args"])
 
+#@@ windows/volume_modos_e_energia.py
 # ---------- volume e mídia: as mesmas teclas de um teclado multimídia ----------
 TECLAS = {"mudo": 0xAD, "menos": 0xAE, "mais": 0xAF, "proxima": 0xB0, "anterior": 0xB1, "pausa": 0xB3}
 
@@ -1175,6 +1250,7 @@ def energia(acao, quando=None):
     hora_certa = f"{dia_falado(quando)} às {hora_falada(quando)}" if quando else "em um minuto"
     return pedir_confirmacao(f"Vou {acao} o computador {hora_certa}. O que não estiver salvo será perdido.", desligar_pc, acao, segundos)
 
+#@@ arquivos/arquivos_base.py
 # ---------- arquivos ----------
 TIPOS = {"Imagens": ".jpg .jpeg .png .gif .webp .bmp .heic .svg", "Vídeos": ".mp4 .mkv .mov .avi .webm",
          "Músicas": ".mp3 .wav .flac .m4a .ogg", "Documentos": ".pdf .doc .docx .odt .txt .md .rtf .epub",
@@ -1300,6 +1376,7 @@ def desfazer_organizacao():
     gravar_json("organizacao.json", [])
     return {"fala": f"Desfeito, senhor. {volta} arquivo{'s voltaram' if volta != 1 else ' voltou'} ao lugar.", "cartao": None}
 
+#@@ rotinas/datas_lembretes_e_agenda.py
 # ---------- datas em português ----------
 PALAVRA.update({"seis": 6, "sete": 7, "oito": 8, "nove": 9, "onze": 11, "doze": 12, "quarenta": 40, "cinquenta": 50})
 DIAS_SEMANA = ["segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"]
@@ -1491,6 +1568,7 @@ def vigiar():
             print("Lembretes:", repr(e))
         time.sleep(2)
 
+#@@ windows/notificacoes.py
 # ---------- notificações dos aplicativos ----------
 # Usa a forma oficial do Windows, que respeita a permissão em Configurações > Privacidade > Notificações.
 OUVIR = """$ErrorActionPreference = 'Stop'
@@ -1595,6 +1673,7 @@ def silenciar(app, mudo=True):
     c["mudos"] = mudos + [app] if mudo else mudos
     gravar_config(c)
 
+#@@ memoria/memoria.py
 # ==================== MEMÓRIA: guarda e acha pelo sentido (SQLite + Ollama) ====================
 # Fica toda neste computador. Quem lê é só a IA daqui; nada disto vai para o Gemini.
 MODELO_MEMORIA = "nomic-embed-text-v2-moe"
@@ -2387,7 +2466,7 @@ def continuar_memoria(texto):
 
 def instalar_memoria(dizer=print):
     """O modelo que entende o sentido, pelo próprio Ollama."""
-    exe = shutil.which("ollama")
+    exe = achar_ollama()
     if not exe:
         PECAS["memoria"] = "sem o Ollama, procuro só pelas palavras"
         dizer("Memória: o Ollama não está instalado; vou procurar só pelas palavras.")
@@ -2417,6 +2496,7 @@ def sistema_ia():
     return (SISTEMA + ORDENS_IA + f"\n\nHoje é {por_extenso(date.today())} de {date.today().year}." +
             ("\nO que o usuário pediu para você lembrar sobre ele (use só quando ajudar):\n- " + "\n- ".join(fatos) if fatos else ""))
 
+#@@ rotinas/resumo_do_dia.py
 # ---------- resumo do dia ----------
 def bom_dia():
     h = datetime.now().hour
@@ -2447,6 +2527,7 @@ def bom_dia():
         partes.append({"fala": noticias_curtas, "cartao": jornal["cartao"]})
     return {"partes": partes}
 
+#@@ conversa/ia_das_funcoes.py
 # ---------- a IA usada pelas funções extras ----------
 def falar_ia(mensagens, sistema=None, gerador=None, **opcoes):
     """Frases da IA assim que ficam prontas, sem comandos de pop-up."""
@@ -2476,6 +2557,7 @@ def ia_disponivel():
 ESTILO = ("Você é JARVIS, assistente no estilo de um mordomo britânico. Responda em português do Brasil, trate o usuário por senhor, "
           "sem emojis e sem markdown. ")
 
+#@@ olhos/foto_da_tela.py
 # ---------- ver a tela ----------
 def png(w, h, bgra):
     """Monta um PNG a partir dos pontos que o Windows devolve (azul, verde, vermelho, nada)."""
@@ -2581,6 +2663,7 @@ def _ver_tela_simples(pergunta):
                         "Se for um erro, diga o que significa e o primeiro passo para resolver. Se não conseguir ler algo, diga isso em vez de adivinhar.",
                         temperature=0.2)
 
+#@@ conversa/pesquisa_e_codigo.py
 # ---------- pesquisa com fontes ----------
 def fontes(pergunta):
     lista = []
@@ -2651,6 +2734,7 @@ def programar(pedido, historico=()):
 def sem_casa():
     raise Falha("Eu não controlo luzes nem aparelhos da casa, senhor.")
 
+#@@ estudo/questoes.py
 # ---------- estudo: questões próprias, com gabarito fixo ----------
 # (matéria, pergunta, alternativas com a certa primeiro, explicação). Para acrescentar as suas, crie questoes.json
 # em C:\Users\você\Jarvis com uma lista neste mesmo formato.
@@ -2763,6 +2847,7 @@ def desempenho():
     return {"fala": fala, "cartao": {"tipo": "desempenho", "chave": "desempenho", "titulo": "estudos", "itens": itens}}
 
 
+#@@ telas/janela_no_canto.py
 # ---------- janela no canto e início com o Windows ----------
 def ajustar_janela(modo):
     """'canto' deixa a janela pequena e sempre visível; 'normal' volta ao tamanho de costume."""
@@ -2819,6 +2904,7 @@ def gravar_preferencias(d):
     if bool(d.get("inicio")) != inicio_ligado():
         gravar_inicio(bool(d.get("inicio")))
 
+#@@ entender/ajuda_e_funcoes_extras.py
 # ---------- ajuda ----------
 AJUDA = [["Dia a dia", ["bom dia", "clima de Curitiba", "me lembre de estudar amanhã às 15h", "minha agenda", "timer de 10 minutos"]],
          ["Computador", ["volume em 30", "próxima música", "modo estudo", "feche o Discord", "ache o PDF de física", "organize meus downloads", "desligue o PC em 1 hora"]],
@@ -2950,6 +3036,7 @@ def rotear_extra(texto, n, pergunta=False):
 
 FLUXOS = {pesquisar_fontes, programar}  # estas respondem aos poucos, com a IA
 
+#@@ windows/programas_e_janelas.py
 # ==================== PROGRAMAS, MÚSICA, TELA E OUTRAS FUNÇÕES ====================
 import difflib
 
@@ -3055,7 +3142,7 @@ def abrir(nome, minimizado=False):
     todos = nomes_possiveis(nome)
     conhecido = lambda x: x in PASTAS_WINDOWS or x in SITES or x in PROGRAMAS or x in APPS
     nome = next((x for x in todos if conhecido(simples(x))), todos[-1])
-    if not conhecido(simples(nome)) and not escolher(nome, APPS):  # "lixeiro", "dawnloads"
+    if not conhecido(simples(nome)) and not re.match(r"(?:configurac\w+|ajustes?) d", simples(nome)) and not escolher(nome, APPS):  # "lixeiro", "dawnloads"
         nome = parecido_com(nome, [*PASTAS_WINDOWS, *PROGRAMAS]) or nome
     n = simples(nome)
     m = re.match(r"(?:configurac(?:ao|oes)|ajustes?)(?: (?:de|do|da|dos|das) (.+))?$", n)
@@ -3468,6 +3555,7 @@ def clicar(botao, app):
         raise Falha(f"Não encontrei {app} aberto, senhor.")
     return clicar_na_tela(botao, app)
 
+#@@ windows/musica_e_spotify.py
 # ---------- música: controla o player certo, mesmo minimizado ----------
 MIDIA = """$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -3679,6 +3767,7 @@ def tocar_padrao(pedido):
         carregar_apps()
     return tocar_spotify(pedido) if any("spotify" in k for k in APPS) else pesquisar(pedido, "youtube")
 
+#@@ navegador/pesquisas_simples.py
 # ---------- pesquisas em sites ----------
 BUSCAS = {"google": "https://www.google.com/search?q=", "youtube": "https://www.youtube.com/results?search_query=", "google imagens": "https://www.google.com/search?udm=2&q=",
           "imagens": "https://www.google.com/search?udm=2&q=", "google maps": "https://www.google.com/maps/search/", "maps": "https://www.google.com/maps/search/",
@@ -3696,6 +3785,7 @@ def pesquisar(termo, onde="google", nova=False):
     webbrowser.open(BUSCAS[onde] + codificar(termo))
     return {"fala": f"Pesquisando {termo} no {onde.title().replace('Youtube', 'YouTube')}, senhor.", "cartao": None}
 
+#@@ windows/acompanhar_copiar_e_traduzir.py
 # ---------- acompanhar o que você está fazendo ----------
 # Guarda só na memória o programa e o título da janela em uso. A imagem da tela só é vista quando você pergunta.
 ATIVO = {"app": "", "titulo": "", "antes": []}
@@ -3855,6 +3945,7 @@ def converter(v, de, para):
     limpo = lambda x: numero(x, 0) if abs(x - round(x)) < 1e-9 else numero(x, 2) if abs(x) >= 1 else numero(x, 4)
     return {"fala": f"São {limpo(r)}, senhor.", "cartao": {"tipo": "conta", "chave": "conta", "titulo": "conversão", "conta": f"{limpo(v)} {de} em {para}", "resultado": limpo(r)}}
 
+#@@ entender/roteador_programas.py
 # ---------- roteador ----------
 _ACOES = r"(?:abr|inici|fech|minimiz|maximiz|toqu|toc|paus|aument|abaix|pesquis|volume|modo|coloqu|bot|tir|diminu|silenci|mostr|organiz|proxim|deslig|lig|apag|acend|ativ|reinici|bloque|suspend)"
 
@@ -3974,6 +4065,7 @@ AJUDA[1][1][:] = ["abra o Spotify minimizado", "toque Queen no Spotify", "que m�
 AJUDA[2][1][:] = ["o que eu estou fazendo?", "o que é esse erro na minha tela?", "resuma o que eu copiei", "traduza bom dia para inglês", "pesquise tênis no Google",
                   "pesquise energia nuclear no Brasil", "quanto tempo fiquei no Chrome hoje?", "o que você sabe sobre mim?"]
 
+#@@ base/autoteste.py
 # ---------- autoteste: python jarvis.py --testar ----------
 def provas_do_pc():
     """[(nome, função)] de cada parte que depende do Windows. As funções só leem e devolvem quantidades, nunca títulos, textos ou chaves."""
@@ -4075,7 +4167,7 @@ def provas_do_pc():
                 break
         return f"pronta em {numero(time.time() - t, 1)} s"
     return (("Busca de arquivos (Everything)", testar_arquivos), ("Ler e montar PDF", testar_pdf), ("Ler PDF escaneado", testar_pdf_foto), ("Memória", testar_memoria), ("Chamado hey Jarvis", testar_ouvido_chamado), ("PowerShell aberto", aberto_), ("Abrir programas", programas_), ("Ver as janelas", lambda: f"{len(janelas_abertas())} abertas"), ("Ver a tela", lambda: f"{len(fotografar())} imagens"),
-            ("Música", musica_), ("Música, de novo", musica_), ("Volume por programa", volume_), ("Volume do PC", volume_pc_), ("Olhar e clicar", olhos_), ("Notificações", notificacoes_), ("WhatsApp", zap_), ("Inteligência (Ollama)", ia_), ("Pastas", pastas_), ("Abas do navegador", abas_), ("Extensão do Chrome", lambda: "ligada" if ponte_ligada() else "não dá para conferir aqui; pergunte ao Jarvis aberto: quais são minhas abas"), ("Saída de som", som_), ("Monitores", telas_), ("Brilho", brilho_), ("Wi-Fi e Bluetooth", radios_), ("Programas pesados", pesados_), ("Início do Windows", inicio_), ("Defender", defender_), ("Voz sem internet", voz_pc_), ("Mãos (Playwright)", provar_maos), ("Ouvidos (Faster Whisper)", provar_ouvidos),
+            ("Música", musica_), ("Música, de novo", musica_), ("Volume por programa", volume_), ("Volume do PC", volume_pc_), ("Olhar e clicar", olhos_), ("Notificações", notificacoes_), ("WhatsApp", zap_), ("Inteligência (Ollama)", ia_), ("Pastas", pastas_), ("Abas do navegador", abas_), ("Extensão do Chrome", lambda: "ligada" if ponte_ligada() else "não dá para conferir aqui; pergunte ao Jarvis aberto: quais são minhas abas"), ("Saída de som", som_), ("Monitores", telas_), ("Brilho", brilho_), ("Wi-Fi e Bluetooth", radios_), ("Programas pesados", pesados_), ("Início do Windows", inicio_), ("Defender", defender_), ("Voz sem internet", voz_pc_), ("Mãos (Playwright)", provar_maos), ("Ouvidos (Faster Whisper)", provar_ouvidos), ("Botões (OmniParser)", provar_botoes),
             ("Proteger senhas", lambda: "pronto" if revelar(proteger("teste")) == "teste" else "falhou"), ("Voz do Fish Audio", voz_), ("Primeira frase da IA", ia_rapida), ("Primeira frase da IA, de novo", ia_rapida))
 
 def testar():
@@ -4092,6 +4184,7 @@ def testar():
     Concha.fechar()
     print("\nTudo certo, senhor." if not falhas else f"\n{falhas} parte(s) com problema. Copie estas linhas e mande para quem está me ajustando.")
 
+#@@ base/segredos.py
 # ==================== CONVERSA, ROTINAS, GOOGLE E CELULAR ====================
 import html, ipaddress, quopri
 
@@ -4124,6 +4217,7 @@ def revelar(guardado):
         return ""
     return guardado[3:] if guardado.startswith("tx:") else _dpapi("CryptUnprotectData", base64.b64decode(guardado[3:])).decode()
 
+#@@ memoria/conversas_antigas.py
 # ---------- lembrar das conversas de outros dias ----------
 CONVERSAS = []
 COMUNS = SOBRA | set("voce isso isto esta esse essa este para pode quero fazer como qual quais quando onde porque tudo mais muito bem sobre jarvis senhor favor ainda agora hoje "
@@ -4210,6 +4304,7 @@ def resumir_conversas(dias):
     yield from falar_ia([{"role": "user", "content": "Conversas:\n" + "\n".join(f"Eu: {c['eu'][:250]}\nVocê: {c['jarvis'][:250]}" for c in lista[-14:]) + "\n\nSobre o que conversamos nesse dia?"}],
                         ESTILO + "Resuma em até três frases, só com o que está nas conversas.", temperature=0.2)
 
+#@@ entender/pedidos_livres.py
 # ---------- pedidos livres: a IA escolhe a ordem, o programa confere e executa ----------
 ORDENS_IA = """
 Se ele quiser que algo seja FEITO no computador, mesmo pedindo de um jeito indireto, responda SOMENTE com [[fazer: ordem]], usando uma destas ordens:
@@ -4298,6 +4393,7 @@ def eventos_de(r):
 def dizer_isto(texto):
     return {"fala": texto[0].upper() + texto[1:] + ".", "cartao": None}
 
+#@@ rotinas/rotinas_e_alertas.py
 # ---------- rotinas, gatilhos e alertas ----------
 def ler_rotinas():
     return [r for r in ler_json("rotinas.json", []) if isinstance(r, dict) and "tipo" in r]
@@ -4311,6 +4407,8 @@ def descrever(r):
         return _descrever_vigia(r)
     if t in ("preco", "time"):
         return _descrever_aviso(r)
+    if t == "uma_vez":
+        return _quando_falado(r["quando"])
     if t == "hora":
         dias = {"dia": "todo dia", "util": "dias úteis"}.get(r["dias"]) or ("toda " if int(r["dias"]) < 5 else "todo ") + SEMANA[int(r["dias"])]
         return f"{dias} às {r['hora'].lstrip('0').replace(':00', 'h').replace(':', 'h') if r['hora'][:2] != '00' else r['hora'].replace(':', 'h')}"
@@ -4461,7 +4559,7 @@ def cuidar():
     """Relógio das rotinas, dos alertas, do celular."""
     tique = 0
     while True:
-        for f, cada in ((conferir_horarios, 1), (conferir_programas, 1), (lambda: conferir_alertas(tique // 12), 12), (lambda: conferir_extras(tique // 12), 12), (sincronizar_celular, 12)):
+        for f, cada in ((conferir_horarios, 1), (conferir_marcadas, 1), (conferir_programas, 1), (lambda: conferir_alertas(tique // 12), 12), (lambda: conferir_extras(tique // 12), 12), (sincronizar_celular, 12)):
             if tique % cada == 0:
                 try:
                     f()
@@ -4470,6 +4568,7 @@ def cuidar():
         tique += 1
         time.sleep(5)
 
+#@@ whatsapp/whatsapp.py
 # ---------- WhatsApp: pelo aplicativo oficial do PC, e só envia depois do seu sim ----------
 ZAP = {"passo": "", "ate": 0, "nome": "", "texto": "", "opcoes": [], "ultimo": None, "mensagens": [], "grupos": {}}
 
@@ -4499,7 +4598,7 @@ def conferir_contatos(texto):
     linhas = [l.strip() for l in texto.splitlines() if l.strip()][:200]
     for l in linhas:
         if not ler_contatos(l):
-            raise Falha(f"Não entendi este contato: {l[:40]}. Escreva assim: Mãe = 11 99999-0000.")
+            raise Falha(f"Não entendi este contato: {l[:40]}. Escreva assim: Mãe = 16 99999-0000.")
     return "\n".join(linhas)
 
 def ler_vcard(texto):
@@ -5311,6 +5410,7 @@ def rotear_whats(texto, n):
         return whatsapp_ler, ()
     return None
 
+#@@ celular/avisos_ntfy.py
 # ---------- celular: avisos pelo app ntfy e conversa pelo app Atalhos ----------
 NTFY = "https://ntfy.sh"
 PORTA_CELULAR = 8767  # a 8766 é do chamado
@@ -5347,6 +5447,7 @@ def sincronizar_celular(agora=None):
             foi[k] = quando
     gravar_json("celular.json", foi)
 
+#@@ celular/quem_pode_entrar.py
 # ==================== quem pode entrar pelo celular ====================
 # O código da câmera só serve para pedir. Cada aparelho tem a própria chave, que não vale nada até o Permitir no computador. Aqui fica só a impressão (hash) dela, nunca a chave.
 _AP_ARQ = "aparelhos.json"
@@ -5558,6 +5659,7 @@ def _marcar_visto(aparelho):
         with contextlib.suppress(OSError):
             _gravar_aparelhos()
 
+#@@ celular/diario_e_servidor.py
 # ---------- o diário de acessos ----------
 _DI_ARQ = "acessos.jsonl"
 _DI = {"linhas": None, "falhou": False}
@@ -5942,6 +6044,7 @@ def aquecer_ligacao():
         print("Ouvidos:", e)
     Voz.preparar()
 
+#@@ celular/fora_de_casa.py
 # ---------- celular fora de casa: a rede particular do Tailscale ----------
 _CELULAR_VEZ = threading.Lock()
 REDE_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
@@ -5990,6 +6093,7 @@ def ler_fora():
     estado, ip = tailscale(True)
     return {"celular_fora": True, "fora": estado, "fora_endereco": f"http://{ip}:{PORTA_CELULAR}/" if ip else "", "ligar_endereco": endereco_seguro(), "ligar_nome": nome_no_tailscale(), "link": LINK_CELULAR["estado"]}
 
+#@@ celular/fazer_qr_code.py
 # ---------- código para a câmera (QR), feito aqui mesmo para a chave não passar por site nenhum ----------
 def codigo_qr(texto):
     """Matriz de um QR Code (modo byte, correção M, versões 1 a 6)."""
@@ -6073,6 +6177,7 @@ def desenho_qr(texto):
     q = codigo_qr(texto)
     return {"lado": len(q) + 8, "d": "".join(f"M{x + 4} {y + 4}h1v1h-1z" for y, l in enumerate(q) for x, c in enumerate(l) if c)}
 
+#@@ telas/pagina_do_celular.py
 # ---------- página do Jarvis para o celular ----------
 _TIMERS_CEL = {}
 
@@ -6431,6 +6536,7 @@ addEventListener("hashchange",()=>location.reload());
 setInterval(descansarSom,1000);for(const e of["visibilitychange","pagehide"])(e=="pagehide"?window:document).addEventListener(e,()=>{if(document.hidden||e=="pagehide")descansarSom()});
 </script></body></html>"""
 
+#@@ celular/pagina_segura.py
 # ---------- página segura: sem https o iPhone não libera o microfone ----------
 _FRASE_NAO = "Daqui eu não atendo. Confira nos Ajustes a opção de usar fora de casa."
 
@@ -6704,6 +6810,7 @@ def endereco_local():
         except OSError:
             return "127.0.0.1"
 
+#@@ entender/roteador_rotinas.py
 # ---------- ajustes destas funções ----------
 def ler_mais():
     c = ler_config()
@@ -6813,6 +6920,7 @@ def rotear_vida(texto, n, pergunta=False):
 FLUXOS |= {resumir_conversas, whatsapp_sugerir, sugerir_para}
 AJUDA.append(["Rotinas e contas", ["todo dia às 7h, bom dia e abra o Spotify", "quando eu abrir o VS Code, modo foco", "me avise se o dólar ficar abaixo de 5", "me avise se for chover",
                                    "minhas rotinas", "mande mensagem para Ana dizendo que já chego", "leia minhas mensagens do WhatsApp", "responda que já vou", "sugira uma resposta", "o que conversamos ontem?"]])
+#@@ conversa/outras_ias.py
 # ---------- outras IAs: pede, espera em segundo plano, mostra e avisa ----------
 NOME_IA = {"chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Gemini", "perplexity": "Perplexity", "grok": "Grok", "copilot": "Copilot", "deepseek": "DeepSeek", "pollinations": "Pollinations"}
 SITE_IA = {"chatgpt": "https://chatgpt.com/", "claude": "https://claude.ai/new", "gemini": "https://gemini.google.com/app", "perplexity": "https://www.perplexity.ai/", "grok": "https://grok.com/",
@@ -7359,6 +7467,7 @@ FLUXOS |= {resumir_dito, ler_resposta}
 AJUDA.append(["Gemini, ChatGPT e imagens", ["crie uma imagem de um castelo na neve ao pôr do sol", "pergunte ao Gemini como funciona um buraco negro", "peça ao ChatGPT um roteiro de vídeo sobre viagens", "abra o Claude e peça ideias de jogo",
                              "resuma a resposta", "leia a resposta inteira", "outra versão da imagem", "a IA já respondeu?"]])
 
+#@@ conversa/cerebro_unico.py
 # ---------- um cérebro só: a IA deste PC cuida do computador e do que é particular; o Gemini conversa ----------
 def gerar_conversa(mensagens, publicas=None, sistema=None, quem="local", rapido=False):
     if quem == "gemini":  # vai sem a tela, sem as conversas antigas e sem as memórias
@@ -7445,7 +7554,7 @@ def para_onde(texto):
     if quem == "gemini" and not gemini_pronto():
         quem, motivo = "local", motivo + (", mas não há chave do Gemini salva" if not usa_gemini() else ", mas o Gemini estava em pausa: " + (NUVEM["porque"] or "não respondeu há pouco"))
     elif quem == "local" and ESTADO["ia"] != "pronta" and gemini_pronto() and tipo == "ordem" and motivo == "era sobre o computador":
-        quem, motivo = "gemini", "a inteligência do computador estava desligada"  # recebe só a frase, sem nada do PC
+        quem, motivo = "gemini", "a inteligência do computador " + ("ainda estava carregando" if ESTADO["ia"] == "ligando" else "estava desligada")  # recebe só a frase, sem nada do PC
     return quem, tipo, motivo
 
 def anotar_quem(quem, motivo):
@@ -7556,6 +7665,7 @@ def rotear_troca(n):
         return quem_respondeu, ()
     return None
 
+#@@ conversa/cerebro.py
 # ---------- cérebro: contas exatas, pesquisa quando precisa, textos longos e a IA mais forte disponível ----------
 RECOMENDADO = "qwen3.5:4b"
 MOTIVO = {}  # por que a IA parou de escrever: "stop" ou "length"
@@ -7600,7 +7710,7 @@ def gerar_gemini(mensagens, sistema, limite=900, temperatura=0.8, rapido=False, 
     if not lista:
         raise ErroIA("Sua chave do Gemini não dá acesso a textos, senhor.", 404)
     base = {"systemInstruction": {"parts": [{"text": sistema}]}, "contents": [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]} for m in mensagens]}
-    paciencia = PACIENCIA[1 if folgado else 0]
+    paciencia = PACIENCIA[1] if folgado else PACIENCIA[0] if ESTADO["ia"] == "pronta" else PRESSA  # sem a IA do PC para assumir, passa logo para o outro modelo
     fila = list(lista)
     while fila:
         if vale and not vale():
@@ -7959,6 +8069,7 @@ def rotear_cerebro(texto, n):
     return None
 
 FLUXOS |= {escrever_longo}
+#@@ windows/pastas_e_abas.py
 # ---------- pastas do Windows e abas do navegador, uma a uma ----------
 FIXOS.update(
     pastas="""$ErrorActionPreference = 'Stop'
@@ -8278,6 +8389,7 @@ def rotear_janelas(texto, n):
         if re.match(r, n):
             return no_navegador, (acao,)
     return None
+#@@ voz/fala.py
 # ---------- voz: a do Fish enquanto der; sem ela, uma voz neural que roda neste PC ----------
 MODELOS_VOZ = [MODELO_VOZ]
 VOZ = {"modelo": 0, "ate": 0}
@@ -8443,6 +8555,7 @@ def gravar_voz_local(d):
     if "voz_sempre" in d:
         c["voz_sempre"] = bool(d["voz_sempre"])
     gravar_config(c)
+#@@ windows/mais_do_windows.py
 # ---------- mais do Windows ----------
 def janela_em_uso():
     """A janela em que o senhor estava, sem contar as do Jarvis. A ordem do Windows vai da mais recente para a mais antiga."""
@@ -9338,8 +9451,9 @@ def rotear_windows(texto, n):
     return None
 
 AJUDA.append(["Windows", ["coloque o Discord na esquerda e o Chrome na direita", "comece o ditado", "o que eu copiei antes?", "cole o penúltimo", "use o fone", "brilho em 60", "modo escuro", "use essa imagem como papel de parede", "por que o PC está lento?",
-                          "o que ocupa espaço?", "limpe os temporários", "quais programas abrem com o Windows", "grave a tela", "modo jogo completo", "esse download é seguro?", "tem atualização?", "diagnóstico"]])
+                          "o que ocupa espaço?", "limpe os temporários", "quais programas abrem com o Windows", "grave a tela", "modo jogo completo", "esse download é seguro?", "tem atualização do Windows?", "diagnóstico"]])
 
+#@@ memoria/sessao.py
 # ---------- memória da sessão: o que foi dito e feito desde que o Jarvis abriu. Fica só na memória e some ao fechar ----------
 SESSAO = {"turnos": [], "fatos": [], "agora": None, "ultima": None, "pessoa": None}
 RASCUNHO = {}  # a mensagem de WhatsApp em aberto: nome, numero, texto, quando, estado ("confirmar", "na tela", "duvida", "enviada")
@@ -9388,6 +9502,7 @@ def com_sessao(texto, historico):
 
 def _com_sessao(texto, historico):
     """Passa a conversa adiante e anota o que aconteceu."""
+    texto = ouvir_melhor(texto)
     SESSAO["agora"], dito = None, []
     limpo = re.sub(r"^(?:ei |ok )?jarvis[\s,]+", "", texto.strip(), flags=re.I)
     if not no_meio_de_algo() and not rotear_aprender(texto):
@@ -9608,6 +9723,7 @@ def repetir_fala(t):
 
 AJUDA.append(["Continuar a conversa", ["envie", "acrescente que chego às 8", "mande essa mesma mensagem para a Ana", "mande isso para o Pedro", "fale para ela que já cheguei", "e amanhã?", "de novo", "repita", "guarde por enquanto que o código é 4521", "o que eu te falei hoje?"]])
 
+#@@ entender/arrumar_a_fala.py
 # ---------- fala: tira os vícios, entende correções e organiza pedidos compridos antes de executar ----------
 _VICIO = re.compile(r"(?<![\w-])(?:h+u+m+|h+m+|a+h+n*|ã+h*n*|h+ã+|e+h+|é{2,}|u+h+|(?:peraí|pera aí|pera)|deixa eu (?:ver|pensar)(?: aqui)?|como (?:é que )?eu (?:digo|posso dizer)|como é que (?:fala|diz)|sei lá|tipo assim|vamos dizer(?: assim)?|digamos(?: assim)?)(?![\w-])[\s,.…]*", re.I)
 _VICIO_SOLTO = re.compile(r"(?<=[,.])\s*(?:né|tipo|então|assim|bom|bem|é|tá|sabe|entendeu)\s*(?=[,.])[,.]?", re.I)
@@ -9649,7 +9765,7 @@ def organizar_pedido(fala):
     ditas, minhas = {p[:5] for p in palavras_de(fala)}, [p[:5] for p in palavras_de(r)]
     inventou = [p for p in minhas if p not in ditas and not re.match(r"dizen|falan|coloq|mande|quero|direi|esque|outra|outro", p)]
     if len(r) < 4 or len(r) > max(60, len(fala) * 1.15) or numeros(r) - numeros(fala) or len(inventou) > max(1, len(minhas) * 0.25) or numeros(fala) - numeros(r) and not _CORRIGE.search(simples(fala)):
-        print("Organizar: descartei", r[:120])
+        print(f"Organizar: descartei uma resposta de {len(r)} letras")
         return ""
     return r
 
@@ -9660,6 +9776,9 @@ def no_meio_de_algo():
 
 def com_fala(texto, cru, historico):
     """Pedido falado. texto tem vírgulas e pontos nas pausas; cru é o mesmo sem eles, porque uma pausa não pode estragar uma ordem."""
+    texto, cru = ouvir_melhor(texto), ouvir_melhor(cru)
+    if re.search(r"\bmanda mensagem .{2,40} dizendo ", texto) and " dizendo " not in cru:
+        cru = sem_pontuacao(texto)  # "manda pro João: abre o portão": o resto é o recado, não uma ordem
     falado, uma_vez = texto, sem_repeticao(texto)
     if uma_vez != texto:
         texto, cru = uma_vez, sem_pontuacao(uma_vez)
@@ -9673,6 +9792,9 @@ def com_fala(texto, cru, historico):
         return
     if versao_final(cru_limpo) or versao_final(limpo):
         yield from com_sessao(cru_limpo if versao_final(cru_limpo) else limpo, historico)
+        return
+    if comando_longo(limpo):  # as pausas ajudam a achar onde começa cada passo
+        yield from com_sessao(limpo, historico)
         return
     corrigiu, tamanho = bool(_CORRIGE.search(simples(cru_limpo))), len(cru_limpo.split())
     seguindo = continuar_maos(cru_limpo) or continuar_sessao(cru_limpo) or continuar_ordem(cru_limpo)
@@ -9712,6 +9834,7 @@ SEM_PERGUNTA = {"aba_numero", "aba_de_antes", "alternar_abas", "abrir_em_nova", 
                 "pedir_ia", "limpar_temporarios", "mostrar_contatos", "preparar_zap", "uma_pessoa", "criar_rotina", "memorizar", "mostrar_aba", "cerebro_unico", "quem_respondeu", "varios"}
 SESSAO["fala"] = ""
 
+#@@ navegador/extensao_do_chrome.py
 # ---------- as abas do Chrome por dentro: uma extensão pequena, criada aqui, que só fala com este computador ----------
 VERSAO_EXT = "1.9"
 EXTENSAO = {"manifest.json": r'''{"manifest_version": 3, "name": "Jarvis nas abas", "version": "@@VERSAO@@", "minimum_chrome_version": "116",
@@ -10230,6 +10353,7 @@ def buscar_na_aba(termo, nome=""):
             teclas(js[0]["id"], 0x0D)
     return {"fala": f"Pesquisei {termo} em {site}, senhor.", "cartao": None}
 
+#@@ navegador/youtube.py
 # ---------- YouTube ----------
 VIDEOS = {"lista": [], "quando": 0, "fontes": []}
 
@@ -10752,6 +10876,7 @@ def resumir_video(pedido=""):
     yield from falar_ia([{"role": "user", "content": f"Vídeo: {t['titulo']} (canal {t['canal']})\n{'Descrição' if so_descricao else 'Legendas'}:\n{corpo}\n\nPedido: {pergunta}"}],
                         ESTILO + "Responda em até seis frases. As legendas são automáticas e podem ter erros. " + REGRA_PAGINA, temperature=0.2, num_predict=500)
 
+#@@ entender/roteador_youtube_e_abas.py
 # ---------- o próprio Jarvis ----------
 def minimizar_me():
     """Some da tela e continua ouvindo."""
@@ -10887,6 +11012,7 @@ SEM_PERGUNTA |= {"video", "tela_cheia", "tocar_video", "pesquisar_videos", "abri
 AJUDA.append(["YouTube", ["coloque um vídeo de lofi para estudar", "pesquise energia nuclear no YouTube", "pause o vídeo", "avance 30 segundos", "vá para 5 minutos", "velocidade 1,5", "ative as legendas", "tela cheia", "próximo vídeo", "que vídeo é esse?", "resuma esse vídeo"]])
 AJUDA.append(["Abas do Chrome", ["do que se tratam minhas abas?", "resuma essa página", "leia a aba da Wikipédia", "procure energia nessa página", "em qual aba fala de energia?", "pesquise tênis nesse site", "instale a extensão", "minimize-se"]])
 
+#@@ entender/compreensao.py
 # ---------- compreensão: acha a ação, a coisa e os detalhes em qualquer ordem ----------
 # Quando a frase não está em nenhum formato conhecido, ela é desmontada e remontada do jeito que as outras partes entendem.
 _CORTESIA = re.compile(r"^(?:(?:ei|ok|oi|ola|opa|e ai|ai|olha|olha so|escuta|cara|mano|velho|vei|jarvis|entao|bom(?! dia)|tipo assim|tipo|assim|agora|por favor|por gentileza|faz favor|faz um favor|me faz (?:o|um) favor(?: de| e)?|beleza|bora|vamos|vamo|vai la(?: e)?|sabe o que voce faz|seguinte|o seguinte|preciso que(?: voce| tu| ce)?|"
@@ -12382,6 +12508,7 @@ def entender_uma(texto):
             a = (a[0], (a[1][0], a[1][1] + texto[fim.start():].rstrip(" .")) + tuple(a[1][2:]))
     return a
 
+#@@ entender/conceitos.py
 # ---------- conceitos: qualquer palavra que signifique a ação + a coisa, em qualquer ordem ----------
 def _verbos(ar="", er="", outras=""):
     """Só imperativo, infinitivo e "dá uma -ada": passado ("fechei", "abriu") é conversa, não pedido."""
@@ -12670,6 +12797,7 @@ def por_conceito(texto):
         return comecar_ditado, ()
     return None
 
+#@@ windows/area_de_transferencia.py
 # ---------- área de transferência direto pelo Windows: insiste quando outro programa está usando ----------
 def _transferencia(novo=None):
     """Lê o texto copiado ou, com `novo`, troca por ele. Outro programa pode estar com ela aberta por um instante: tenta por dois segundos."""
@@ -12734,6 +12862,7 @@ def escrever_copiado(texto):
             print("Copiar:", repr(e))
     return powershell(FIXOS["escrever_copia"], J_TEXTO=texto)
 
+#@@ whatsapp/conferir_e_enviar.py
 # ---------- WhatsApp: a janela fica sempre visível; ele confere o texto na caixa e só então aperta Enter ----------
 def whats_visivel(h):
     """Versões antigas do Jarvis deixavam a janela transparente enquanto enviavam. Se uma ficou assim, volta ao normal."""
@@ -12896,6 +13025,7 @@ def enviar_whats(nome, numero_, texto):
                      "outro texto": f"Não enviei, senhor. A conversa com {nome} não abriu como deveria: o número pode não ter WhatsApp, ou havia um rascunho lá. Deixei na tela.",
                      "nao abriu": "O WhatsApp não abriu, senhor. A mensagem não foi enviada."}.get(r, f"Deixei a mensagem para {nome} escrita na tela, senhor, mas não consegui enviar. Diga “envie” que eu tento de novo, ou aperte Enter."), "cartao": None}
 
+#@@ memoria/desfazer.py
 # ---------- desfazer: antes de cada ação ele guarda como estava; "desfaz" volta ----------
 VOLTAR = []    # {"nome", "o_que", "volta" (função ou None), "porque", "quando", "pedido", "de_novo"}, só na memória
 REFAZER = []
@@ -13244,6 +13374,7 @@ def rotear_desfazer(texto):
         return refazer, ()
     return None
 
+#@@ memoria/aprender.py
 # ---------- aprender com os erros: "não era isso, era para abrir o Discord" ----------
 ENSINO = {}  # {"frase", "ate"}: ele perguntou o que era para fazer
 _FORTE = r"(?:errado|errou|(?:voce |ta |esta |isso ta |isso esta )*(?:errou|errad[oa]|entendeu (?:tudo )?(?:errado|mal)|fez errado|se confundiu)|(?:nao|n) (?:e|era|foi|eh)(?: (?:nada )?(?:isso|disso|essa|esse|assim))+(?: (?:que |o que )?(?:eu )?(?:pedi|falei|disse|queria|mandei|quis|quero))?)"
@@ -13458,6 +13589,7 @@ def rotear_aprender(texto):
         return None
     return None
 
+#@@ conversa/conversa_de_verdade.py
 # ---------- conversa de verdade: rir, distrair, animar. Sem janela aberta, sem música e sem comandos no meio ----------
 PIADAS = ["Por que o livro de matemática se suicidou? Brincadeira, senhor: ele só tinha problemas demais.", "O que o zero disse para o oito? Belo cinto.", "Por que o programador confunde o Natal com o Dia das Bruxas? Porque 25 em decimal é igual a 31 em octal.",
           "Qual é o cúmulo da rapidez? Dar a volta na mesa e se encontrar por trás.", "O que um pato disse para o outro? Estamos empatados.", "Por que o computador foi ao médico? Porque estava com vírus.", "Qual é o doce preferido do átomo? Pé de moléculas.",
@@ -13643,6 +13775,7 @@ _APONTA = re.compile(r"\b(?:iss[oa]|ist[oa]|ess[ae]s?|est[ae]s?|aqui|ness[ae]|ne
 FLUXOS |= {desfazer, corrigir, perguntar_certo}
 AJUDA.append(["Desfazer e ensinar", ["desfaz", "desfaz as duas últimas", "volta como estava", "refaz", "não era isso, era para abrir o Discord", "quando eu falar boa noite, desliga o PC", "o que você aprendeu?", "esquece a última lição"]])
 
+#@@ navegador/abas.py
 # ---------- abas do navegador: pela extensão; sem ela, pela janela; e, se nem isso, passando aba por aba no teclado ----------
 def abas_da_extensao():
     l = na_aba("abas", prazo=5)["abas"]
@@ -13850,6 +13983,7 @@ def rotear_abas(texto):
 
 AJUDA.append(["Abas", ["vá para a aba do YouTube", "abra o Gmail no Chrome", "terceira aba", "última aba", "alterne entre o YouTube e o Gmail", "volte para a aba que eu estava", "abra o YouTube em uma aba nova", "quais abas estão abertas?"]])
 
+#@@ navegador/tela_cheia.py
 # ---------- tela cheia do vídeo: pôr e tirar, conferindo se aconteceu ----------
 FIXOS["botao_cheia"] = """$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -14024,6 +14158,7 @@ FLUXOS |= {tocar_em_cheia}
 SEM_PERGUNTA |= {"tocar_em_cheia"}
 AJUDA.append(["Tela cheia", ["coloque o vídeo em tela cheia", "tire da tela cheia", "coloque um vídeo de lofi em tela cheia"]])
 
+#@@ olhos/achar_e_clicar.py
 # ---------- olhos e mãos: ele fotografa a tela, acha o que precisa, clica e confere se mudou ----------
 # A foto existe só na memória deste computador. Não vira arquivo e não vai para o Gemini.
 _TELA_PS = """$ErrorActionPreference = 'Stop'
@@ -14387,7 +14522,12 @@ def clicar_na_tela(dito, app="", jeito="clique"):
         area = area_da_janela(j_["id"])
         achados, itens, alvo = procurar_na_tela(dito, j_, area)
         visto = None
-        if not achados:
+        icones = icones_na_tela(dito, itens, j_, area) if not achados or e_desenho(dito) and all(a["de"] == "foto" for a in achados) else []
+        if len(icones) > 1:
+            achados = icones
+        elif icones:
+            achados, visto = [], icones[0]
+        elif not achados:
             try:
                 visto = achar_pela_aparencia(dito, itens, j_, area)
             except Falha as e:
@@ -14446,6 +14586,8 @@ def achar_na_tela(dito, app=""):
         focar_janela(j_)
         area = area_da_janela(j_["id"])
         achados, itens, alvo = procurar_na_tela(dito, j_, area)
+        if not achados or e_desenho(dito) and all(a["de"] == "foto" for a in achados):
+            achados = icones_na_tela(dito, itens, j_, area) or achados
         if not achados:
             visto = achar_pela_aparencia(dito, itens, j_, area)
             achados = [visto] if visto else []
@@ -14488,7 +14630,7 @@ def botoes_visiveis(app=""):
         area = area_da_janela(focar_janela(j_)["id"])
         nomes = list(dict.fromkeys(i["nome"][:50] for i in botoes_da_tela(j_, area) if i["nome"] and i["tipo"] in _CLICAVEL - {"Image", "Custom"} and not i["senha"]))
         if not nomes:
-            nomes = [n for n in (juntar_quadros(l)["nome"] for l in letras_da_tela(area)) if len(n.split()) < 4][:40]
+            nomes = desenhos_visiveis(j_) + [n for n in (juntar_quadros(l)["nome"] for l in letras_da_tela(area)) if len(n.split()) < 4][:40]
     if not nomes:
         raise Falha(f"O {j_['app']} não mostra seus botões para mim, senhor.")
     return {"fala": f"Vejo {len(nomes)} coisas para clicar no {j_['app']}, senhor. A lista está na tela.", "cartao": {"tipo": "texto", "chave": "botoes", "titulo": j_["app"][:30], "texto": "\n".join(nomes[:60])}}
@@ -14611,6 +14753,7 @@ def falta_alvo():
 SEM_PERGUNTA |= {"clicar_na_tela", "achar_na_tela", "escrever_no_campo", "botoes_visiveis", "apertar_tecla", "clicar_com_cuidado"}
 AJUDA.append(["Olhar e clicar", ["clique em salvar", "clique em configurações no Discord", "dê dois cliques em jogo novo", "clique com o direito em fotos", "onde está o botão exportar?", "clique no ícone de engrenagem", "escreva Carlos no campo nome", "quais botões tem na tela?", "aperte control S"]])
 
+#@@ entender/mudar_de_ideia.py
 # ---------- ele se corrige no meio da fala: vale a versão final ----------
 _CORTE_FORTE = (r"(?:nao[\s,]+)*(?:quer dizer|quero dizer|quis dizer|ou melhor|melhor dizendo|alias|corrigindo|me enganei|me confundi|errei|falei errado|eu quis dizer|digo|minto|retiro o que eu disse|esquece(?: (?:isso|essa parte|o que eu (?:disse|falei)))?|na verdade|perdao|desculpa|foi mal|"
                 r"(?:pera|perai|pera ai|espera|calma|opa|ops)(?=[\s,]+(?:nao|e|na verdade|[oa]|n[oa]|em|para|pra|\d+|" + _ACAO + r")\b)|deixa(?= (?:o|a|em|no|na) )(?!.))(?:[\s,]+(?:nao|e|eu quero|quero|queria|era|e sim|e para|e pra|foi))*")
@@ -14847,6 +14990,7 @@ def rotear_emendado(texto):
 SEM_PERGUNTA |= {"fechar_tudo", "fechar_ultimos"}
 AJUDA.append(["Mudar de ideia", ["abre o Chrome, não, o Spotify", "volume em 30, não, 50", "me lembre às sete, quer dizer, às oito", "abre o Discord, não, deixa", "feche tudo menos o Chrome"]])
 
+#@@ entender/voce_e_seu.py
 # ---------- "você", "sua", "seu": ele está falando com o Jarvis e do Jarvis ----------
 _MINHA_JANELA = r"(?:(?:a |o )?(?:sua|tua|propria|seu|teu) (?:propria )?(?:janela|janelinha|tela|interface|app|aplicativo|painel|programa)|(?:a )?janela d[eo] (?:jarvis|voce)|(?:o |a )?jarvis|voce mesmo|voce|si mesmo|a si mesmo)"
 _PEDE_JEITO = r"(?:(?:voce|vc|ce|jarvis|por favor|agora|ai|entao|ei|olha so|olha|escuta|bom|bem|cara|mano|po|e ai|entao ta|pode|podia|poderia|consegue|da pra|tem como|quero que|queria que|preciso que|eu quero|quero|faz o favor de|me faz o favor de)\s+)*"
@@ -15034,6 +15178,7 @@ Você não faz compras, não digita senhas e não apaga arquivos sozinho. Se ele
 SEM_PERGUNTA |= {"volume_musica", "mover_me", "maximizar_me", "fechar_me", "minha_voz", "abrir_parte", "dizer_de_novo", "meu_cerebro"}
 AJUDA.append(["Sobre mim", ["fale mais alto", "fale mais devagar", "coloque sua janela na direita", "abra seus ajustes", "repita o que você falou", "feche sua janela"]])
 
+#@@ entender/treino_1.py
 # ---------- acertos do treino: o que ele pede no dia a dia e que as regras antigas entendiam pela metade ----------
 def desativar_modo(nome):
     """O contrário do modo: fecha o que ele abriu e abre o que ele fechou."""
@@ -15238,6 +15383,7 @@ def acertar(a, texto):
 
 SEM_PERGUNTA |= {"pular_anuncio", "ultimo_arquivo", "desativar_modo", "dia_da_semana", "pular_musicas", "voltar_musica", "tempo_do_timer", "parar_timer"}
 
+#@@ entender/continuar_a_conversa.py
 # ---------- continuar a conversa: "mais", "não, o Spotify", "e o Discord também", "fecha", "do outro lado" ----------
 _AJUSTES = {"volume", "volume_app", "volume_musica", "brilho", "minha_voz"}
 _DE_JANELA = {"abrir", "janela", "fechar_programa", "fechar_navegador", "organizar_janelas", "ir_para_aba", "outro_monitor"}
@@ -15460,6 +15606,7 @@ def continuar_ordem(texto):
 
 SEM_PERGUNTA |= {"trocar_ordem", "confirmar_ok"}
 
+#@@ entender/treino_2_a_4.py
 # ---------- segunda leva do treino ----------
 def agenda_do_dia(alvo):
     """"O que eu tenho na sexta?"."""
@@ -15724,7 +15871,7 @@ def juntar_pedidos(a):
     return varios, (l,)
 
 SEM_PERGUNTA |= {"calar_me", "meu_microfone", "tamanho_da_fala", "criar_pasta", "rota_no_mapa"}
-AJUDA.append(["Do meu jeito", ["seja mais breve", "cala a boca", "crie uma pasta chamada Trabalhos", "quanto tempo leva de Santos até São Paulo?", "copia isso", "salva isso"]])
+AJUDA.append(["Do meu jeito", ["seja mais breve", "cala a boca", "crie uma pasta chamada Trabalhos", "quanto tempo leva de Campinas até São Paulo?", "copia isso", "salva isso"]])
 
 # ---------- quarta leva do treino ----------
 def janela_atual(acao):
@@ -15947,6 +16094,7 @@ def _alvo_estranho(f, args):
 SEM_PERGUNTA |= {"janela_atual", "limite_do_zap", "nao_apago_mensagem", "no_studio", "dados_do_pc", "instalar_programa", "falta_hora", "lista_nova", "riscar_nota"}
 AJUDA.append(["Roblox Studio", ["teste o jogo", "pare o teste", "salve o projeto", "publique o jogo"]])
 
+#@@ navegador/pesquisar_nos_sites.py
 # ---------- pesquisar dentro dos sites ----------
 # site: (página inicial, endereço da pesquisa com {t}, outros nomes). Em {-} os espaços viram hífen; em {+}, sinal de mais.
 _LOJAS_E_SITES = {
@@ -16546,6 +16694,7 @@ FLUXOS |= {pesquisar_no_site, ordenar_itens, pesquisar_aqui}
 SEM_PERGUNTA |= {"pesquisar_no_site", "pesquisar_aqui", "itens_da_pagina", "abrir_item", "mais_barato", "ordenar_itens", "voltar_aos_itens", "perguntar_item", "sem_item", "preco_do_item"}
 AJUDA.append(["Pesquisar em sites", ["abra a Amazon e pesquise uma lâmpada", "procure tênis na Netshoes", "pesquise vaga de estágio no LinkedIn", "mostre os itens", "abra o segundo", "qual é o mais barato?", "ordene pelos mais vendidos"]])
 
+#@@ navegador/compras.py
 # ---------- assistente de compras: "minha lâmpada queimou" ----------
 # tipo: (palavras do item, lojas grandes e conhecidas para ele, em ordem)
 _TIPOS_CRUS = [
@@ -16844,6 +16993,7 @@ def rotear_sobra(texto):
 SEM_PERGUNTA |= {"pedir_presente", "perguntar_loja", "sem_loja", "mais_lojas", "refinar_compra", "abrir_lojas", "sugerir_lojas"}
 AJUDA.append(["Compras", ["minha lâmpada queimou", "preciso de um mouse novo", "onde eu compro ração?", "a segunda", "de LED", "compare os preços", "agora na Shopee"]])
 
+#@@ navegador/maos_motor.py
 # ---------- voz do Fish Audio ----------
 # ==================== AS MÃOS: um navegador do próprio Jarvis (Playwright) ====================
 # Roda em um processo separado: se o navegador travar, o Jarvis continua. Usa o Chrome já instalado, com um perfil só dele.
@@ -17210,7 +17360,7 @@ with sync_playwright() as pw:
 MAOS = {"processo": None, "fila": None, "n": 0, "usou": 0, "vista": None, "quando": 0, "duvida": None, "campo": "", "ativa": (0, False), "titulo": ""}
 MAOS_TRAVA = threading.RLock()
 MAOS_OPCOES = {}  # só para os testes
-PECAS = {"maos": "", "ouvidos": "", "arquivos": "", "memoria": "", "pdf": "", "chamado": ""}  # andamento das instalações
+PECAS = {"maos": "", "ouvidos": "", "arquivos": "", "memoria": "", "pdf": "", "chamado": "", "botoes": ""}  # andamento das instalações
 
 def pasta_maos():
     return os.path.join(PASTA, "maos")
@@ -17349,6 +17499,7 @@ def olhar_site(novo=False):
         MAOS["ultima_vista"] = MAOS["vista"]
     return MAOS["vista"]
 
+#@@ navegador/maos_achar_e_fazer.py
 # ---------- qual janela: a das mãos ou o Chrome dele ----------
 # sites que dependem das contas que ele já deixou abertas no Chrome dele
 _NO_CHROME_DELE = {"google", "youtube", "gmail", "google drive", "instagram", "facebook", "twitter", "tiktok", "netflix", "prime video", "disney plus", "spotify", "globoplay", "crunchyroll", "canva", "marketplace", "roblox", "steam", "whatsapp", "discord", "telegram"}
@@ -18095,6 +18246,7 @@ def listar_site(quais=""):
     titulo = {"campos": "campos", "botoes": "botões", "links": "links", "opcoes": "opções"}.get(quais, "o que dá para clicar")
     return {"fala": f"Achei {len(nomes)}, senhor. A lista está na tela. " + ("Os primeiros são " + lista_falada([x[:40] for x in nomes[:3]]) + "." if len(nomes) > 2 else ""), "cartao": {"tipo": "texto", "chave": "maos-lista", "titulo": titulo, "texto": "\n".join(nomes[:80])}}
 
+#@@ navegador/maos_entender.py
 # ---------- entender o que ele quer no site ----------
 _V_CLIC = r"(?:clic\w*|cliqu\w*|d[aeê]\w* (?:um |uma )?(?:clique|clicada|clicadinha|toque)|apert\w*|pression\w*|toc(?:a|ar|que)(?= (?:em|n[oa]) )|selecion\w*|escolh\w*)"
 _V_VAI = r"(?:abr(?:e|a|ir)|v[eê]r?|veja|assist(?:e|a|ir)|entr(?:a|e|ar)|v(?:ai|a|amos)|ir|acess(?:a|e|ar)|mostr(?:a|e|ar)|quero (?:ver|ir|entrar|abrir)|d[aá] uma olhada|me lev(?:a|e)|pul(?:a|e)|pass(?:a|e))"
@@ -18852,6 +19004,7 @@ def fechar_maos():
         except (OSError, subprocess.TimeoutExpired):
             p.kill()
 
+#@@ navegador/aba_aberta_e_grupos.py
 # ---------- a aba que já está aberta, atualizar a página e o vídeo que está à vista no YouTube ----------
 # Tudo funciona com a extensão e, sem ela (ou com ela desatualizada), pela própria janela do Chrome.
 _TITULO_SITE = {"google": r"^google$|(?:pesquisa google|google search)$", "whatsapp": r"^whatsapp(?: web| business)?$", "twitter": r" / x$", "gmail": r"(?:^|- )gmail$"}
@@ -19362,6 +19515,7 @@ AJUDA.append(["Grupos de abas", ["junte todas as abas do Google num grupo", "agr
 SEM_PERGUNTA |= {"atualizar_pagina", "abrir_video_visto", "juntar_abas", "desagrupar_abas"}
 AJUDA.append(["Página e vídeos à vista", ["refresca a página do Google", "dá um F5", "abra o YouTube", "abra uma nova aba do YouTube", "clica no primeiro vídeo recomendado do YouTube", "dê play no vídeo que eu tô vendo"]])
 
+#@@ navegador/ferramentas_do_chrome.py
 # ---------- as ferramentas do Google Chrome: abas, grupos, janelas, favoritos, histórico e downloads ----------
 _ORD_ABA = {"primeir": 1, "segund": 2, "terceir": 3, "quart": 4, "quint": 5, "sext": 6, "setim": 7, "oitav": 8, "non": 9, "decim": 10, "penultim": -2, "ultim": -1}
 _QTD_DITA = {"uma": 1, "duas": 2, "dois": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10}
@@ -20536,6 +20690,7 @@ def video_sem_verbo(a, texto):
         return None
     return a
 
+#@@ entender/ideia_do_pedido.py
 # ==================== A IDEIA DO PEDIDO: qualquer ordem, qualquer sinônimo ====================
 # A frase é lida como foi dita. Se não fizer sentido, ou se sobrar palavra grudada no nome, ele monta outras leituras
 # (verbo na frente, sem rodeios, com a palavra conhecida no lugar do sinônimo) e fica com a mais limpa.
@@ -21046,7 +21201,7 @@ def entender(texto):
     chave = (texto, bool(getattr(_LENDO, "sim", False)), bool(getattr(_LENDO, "junto", False)), RESULTADOS["quando"], LOJAS["quando"], MAOS["quando"], MAOS["n"] if maos_abertas() else 0)
     if lidas is not None and chave in lidas:
         return lidas[chave]
-    a = rotear_melhorias(texto)
+    a = rotear_versao(texto) or rotear_soma_volume(texto) or rotear_desenho(texto) or (None if getattr(_LENDO, "sim", False) else rotear_dentro(texto)) or rotear_melhorias(texto)
     if a:
         if lidas is not None:
             lidas[chave] = a
@@ -21074,6 +21229,8 @@ def entender(texto):
     return a
 
 def entender_inteiro(texto):
+    if re.match(r"(?:me )?(?:explic\w*|ensin\w*|fal\w*|diz|diga|qual(?: e)?(?: a)?) .*\bdiferencas? entre\b", re.sub(r"^jarvis ", "", _liso(texto))):
+        return None  # "abrir e fechar", aqui, são o assunto
     if re.fullmatch(r"(?:jarvis )?(?:pass|rod|execut)\w* (?:o |um |meu )?(?:anti ?virus|windows defender|defender)(?: (?:no|do) (?:pc|computador))?", _liso(texto)):
         return procurar_virus, ()
     if " e " not in f" {_liso(texto)} ":
@@ -21162,6 +21319,7 @@ def _tem_pedido(n):
 
 com_fala = lembrando(com_fala)
 
+#@@ entender/varios_pedidos.py
 # ---------- vários pedidos em uma fala só: "dá play no vídeo e depois se minimiza" ----------
 # Separa a fala nos pontos em que começa outro pedido, entende cada pedaço sozinho e faz tudo, na ordem.
 _RESTO = {}
@@ -21459,7 +21617,7 @@ def _pode_separar(a, p, tipo, liga, b, primeiro):
         if b[0].__name__ in ("abrir", "fechar_programa", "janela"):
             claro = eh_programa(str(b[1][-1] if b[0] is janela and len(b[1]) > 1 else b[1][0]))
         if nome.startswith("whatsapp") or nome in ("preparar_zap", "digitar", "escrever_no_campo"):
-            return claro and liga in ("e", "depois") and tipo == "verbo" and not infinitivo
+            return claro and liga in ("e", "depois") and tipo == "verbo" and not infinitivo and (len(n.split()) > 1 or b[0] is minimizar_me)  # "abre o portão e depois fecha": ainda é o recado
         return claro and not infinitivo
     if nome in _PROCURA_JUNTOS:
         return bool(b) and tipo != "herda" and (len(n.split()) > 1 or b[0] is minimizar_me) and not infinitivo
@@ -21538,7 +21696,7 @@ def pedidos_juntos(texto):
     n = _liso(texto)
     if _nome_inteiro((varios, ()), texto) != (varios, ()):
         return None
-    if len(n.split()) < 3 or _CONDICAO.search(n) or _SO_PERGUNTA.search(n) and not re.search(r" e | depois ", n):
+    if len(n.split()) < 3 or re.search(r"\bdiferencas? entre\b", n) or _CONDICAO.search(n) or _SO_PERGUNTA.search(n) and not re.search(r" e | depois ", n):
         return None
     _LENDO.junto = True
     try:
@@ -21725,6 +21883,7 @@ SEM_PERGUNTA |= {"fazer_tudo", "seguir_conversa"}
 _DEPOIS_DISSO |= {"varios", "fazer_tudo"}
 AJUDA.append(["Vários pedidos de uma vez", ["dê play no vídeo e depois se minimize", "abra o Spotify, aumente o volume e feche o Discord", "coloque em 2x, tire a legenda e se esconda", "que horas são e como está o clima"]])
 
+#@@ arquivos/busca_everything.py
 # ==================== ARQUIVOS: busca com o Everything (voidtools) ====================
 # Só lê: nunca apaga, move ou renomeia. Nomes e pastas ficam neste computador.
 ES_VERSAO, ES_SOMA = "1.1.0.30", "30147feadae528d4bbfb3bcb4597a4c7d9f52a0f9f708ea6577b6028bd8dd268"
@@ -22521,6 +22680,7 @@ SEM_PERGUNTA |= {"usar_memoria"}
 _FORA_DOS_SITES |= {"usar_memoria", "memorizar", "esquecer", "lembrancas"}
 AJUDA.append(["Memória", ["lembra que meu tênis é 42", "o que eu falei sobre a prova", "o que você lembra de mim", "na verdade é 43", "esquece o que eu falei do carro", "quando eu te falei isso?", "exporta a memória", "faz uma cópia da memória"]])
 
+#@@ arquivos/pdf.py
 # ==================== PDF: ler, resumir, procurar e montar arquivos novos (pypdf) ====================
 # O conteúdo só passa pela IA deste computador. Toda mudança cria um arquivo novo; o original nunca é tocado.
 PYPDF_VERSAO = "7.4.2"
@@ -23750,6 +23910,7 @@ SEM_PERGUNTA |= {"pdf"}
 _FORA_DOS_SITES |= {"pdf"}
 AJUDA.append(["PDF", ["resume o PDF do contrato", "resume da página 3 até a 10", "em que página fala de inércia?", "o que o PDF diz sobre o prazo?", "quais datas aparecem?", "junta a prova e o gabarito", "separa as páginas 2 a 6", "gira o PDF", "faz 5 perguntas para eu estudar"]])
 
+#@@ voz/chamado_ouvinte.py
 # ==================== CHAMADO: "hey Jarvis" (openWakeWord) e fechar sem sumir ====================
 # Um programinha separado e leve ouve só o chamado, no processador, e nada do que ouve em espera é gravado ou enviado.
 CHAMADO_PORTA = 8766
@@ -24482,6 +24643,7 @@ if "__main__" == __name__:
     main()
 '''
 # complemento treinado com vozes sintéticas brasileiras, para o modelo oficial (treinado em inglês) entender o nosso sotaque
+#@@ voz/chamado.py
 CHAMADO_BRASIL = "c-ky_2Uru?_jah#38^#5ObTE(Gh@R}O(28-V()#eYhBw~LvH~RNSP!vX@I?~1$(2nV0YKHcGvEzYj<_O`};rN<D>96lbiRR^PcxT_sj%%F&O^;`^)f$7+wqr{0RX+L;mmI|NR-*TBA0|#~kmiT$~|PCAM~xA5NR&8QOR=<zu71IcwCw#NB77C%kC)N&a2Es(s-xpXOxM2~Ts<t(0tech6vz-}&D4%=QlX!puSGnjuui<7T0JTh=B|L)){qR~_+5y;XiPw4+X$tBh+r(CO<r)p9Yz>ZxtMqWF=bRJ?C_mEK1^UC!+I-n_l(#F;xPW-{KcS8p8N7;~essH@M#`joM%_O$+OL23Jj^HR8NJL7weUY&GJ4X5AeDpGW*qgt!gd*v&SbyxnB5w4Q8Lh?gtvpw03zo&RN>6*L6iW8&G#w5IK|E##C-q61GXjJn^RlVnE(*2Yod2i1^mDl+}^?vPF0sg`1eTLdHUN&>&yRx=;TH3C+{ns%nsh4U>bacmA<wm8n(FO27ZMl?T@f>dMQanu=ta#b-BE7phNgm$uym@!iwKGpt!sJoym1@~=I_79&L08|4r&83aj<g<afoUs8{FNNqRuvyPdQQ^s{~!NFwW!slZj~Q6CRNVPV5q!WljTR#W_Zpt9!&{uTHSmx_Me1FXI{j=Zud^Ut}bi09*%78qiXSdOuCjbUygZ3s{ZYoQ~#;$tb9>sLi&xN){KwM5%S-%vOR5W=i9tH)k#v-$L_s5+LcR`j7CFepeL;LN`~3f(7Z$OAq7&rX!)EjQ48e(9XFdzO?}UPPz5F@w^yhq4eK#T*O&|N??_Rpy3)`#|Fq>J8<M@-(&FLK9}_RAdFi*hwkocw2ejJMH{_#_MJuOeJWajPQYJr`Ho+6xWKV&cW;ef#J)5xgbYuLN_793XYDfEt-GiE0st!*-`Sq0P^8TJ-s?S|Z>z}sm0r-{aQNv6bc#BwmEGyU3-gd4nymM+&q^e8SzvGH>obqx*4#2Nyy^x{zTxl*>yh`~j|F^|A15r07g?5~2E^Ep^`=9D>#k_W%`omB=wxm(h)%&6y#Q!e9|5e2rm7V;oH8MVQbX#I0z<;l6mEyK~OsiS#qri?yloK*;q}p4W<j2!g9(mJ}6sSqjoDoMR)Ss%4|K9#wabJC)oi`w<`CaN|PnNth1((NohN%ATT3+APRw7@VIX?aJ(5j3nEr|Rq!0&0RZtLG!krb_p#^O7kDF-O8G_2}mdi1THjB?Mz=ART_Qm)DSv_@ob)X7P3M_Dt~BsmwD)}kl?{I4G}vSxDQ=B}O>$&_@}$F%UayQ;=f!sPR<-Q&MxmLwih3)3HUtx-Hs&u_J=2Pp(c5v4MtEp=(jb9r6b5YLRJw3Nq<eVXgyW+se0wLjjw<2Jzmd;877!<%oU{^8jyznAhcDHh;=(zT%eWZP`{g3S5p{XqPwmOy!PR)MFrt)xxWc|VD(+P-r_$44bkd9-0}C**kq@Rxe7HODF*rD)~Jtw;t_U6R<VV^;Idrgi6pX@?Yc!2k6ze;-ga{@T^!q7lSDK<(Gop~{TguQ&kWe?IeDf<uj@Kk3>CFj-pN>dA`2Bd~Hv#;H_Ei<e?=n#8lQDK<sZ_`0b*PMI*`R9!ryqeF2|&FF|68qwUDdew79?yEE>C3%Lb?sjF>Z)?Nlb2B%jZyZ*c@u=l~QhQdh=XBfhw#l7?<N}rB@T!h~m2XlmHH__y^l;i*GYSF!*@}xPvGNJ6vWyV**@QkFJ(>?RT|OsHb0~JUTh!r$`yCnGxS}fx@L#FoseRjAs+#y^ij4sOw#>|gGIdn?bHM-e>MO0g)%gl-U4XK8#--G!&9H(_3-N4k+K?h`yxMdvZhAu6snsC<rxn-L!5zbfooQ-Iz3Az#2vg!onVv+|^)6YxvF-1qF`1jvmkuk=KwEbwHD?uhn%eNTRh?Vq!&Q<KRUILz=TaUwjO@fb{o9%|Dm;bFkfJ1oDIeY1FXLO<`*@_o)6~%<tQV(MC@R`1^~%95$JRB@=|V5sQU<G{)PJ}BtlFM1SrOAZC|;NOd;Df~4B*d3#V++*fWKBTrfyG)DC0xwiRPY)s<Z&lpG{uM`wiEdw#Gk8Sa_;F7VhW*TJ>-Hg<-0u)2Wv{s}(}!vBX)P*{Yjek@fnvUy}x8u1RknmYbn!%}+W9`2W1^QY+b6EnlLNoZjDork+Uo+JJTr^~l=JX4pJEn};g!ls8EMt-UfXrcv?l+t)Sy(KNEYcUrb$V!Klf$8b-0H>GtkFRn_7Q1w!uYE`OMBvvZ?T5rW^Gt1*Qs1wrv=*m!RRex+H)khTT>ISETXY^IMn<p!>(}Fy#<{8R64fmQp$G0aYo<c?@cHCFAs&BW?9eSzJ0pfp2(N|fLxWcnUb-U})xovH+N!-ja>Fg03GnTf>l8$F>@Ce#7ThDe@$`7heojKXjC-p<h{f1{913kfQhcdQ%PBfJ%nv%J4PYaZ>J#9{WYx~blmzpB#d!-dBMC~=|aYONwx~9Qh-!5dPJWTDW&TfrYT}ynaxZe^N=g2%5U!smnZ}0jpPgMuCZB*}7OgQ>mazMruRavuEQTTuOOO&4)ZZ(ZgSeCTn)UKg(I=(78)hF6hhh#TSOYQLd1MrVd+~Ubp-RN3<?o1n&^j}7g^rDfgGuE~qPCT5o+|#@LNz3idCGr=lmuJp&;Hd+YYZ~f1dU$GEcVry!R5Udz?k6viceH#<-<rmY|E+y@(~qWG=b*Gog@5~Q^@3shPL62q-*w|cTuNuESgmO7tGbjJmE6(tB6e@)i+G!QV0uH>4!Kkv-8M(<P~;rTNe;?btf~aQ=uCUrdAq4l`K{qX)3StVNfS?h8MeIRh2nzxY<r&}6C1r#TLFGTIW|$}d7FB*i*fEsTT;@S48QcHqn2h^TQ?={$(rT)*!EA$txl!<mFfWC50tt}d9Hp>M}!A$b!D9P>}dK!u`*?soYQ(OeR&!cSKmImd3y8ibKg~06rbDnsb36xbh4>AuB-mSjFbZazo?a|(j*Q_-rI6CwkDI4U{Ry#ZCyHfH?^v5yxO1`aHKt%moZgEHosTwPTSF`Yg(-AYOpt*jCUt)J$op2Vn?;&lKORf=FoACZOTI)M)EM_qeQc3UaF_dbM|~&Y0{^Rf7K61P0OfmElzZ0jrHWTDO-1S#>=m&2A?YEc%-aWZmr+h!SHxm=!}z|w@ud-kg{4{(t0SpFl|oUgZAi_)6K=_I#q(?r)>w-=|lZber?X`I(}hi%5SNd8gG4{`Z0l-yrm^NE;kcNC|8H1U+%gkf08z#Z3fVvT4GEJo{^-=ZvLz&Nh|1F)wEK1tYJ|TGu}V3_FPLsRL3+$lbYWl9yX-$ywdK0l2eqIlC++O%5z=Q&mC!F%fEs6qp_J8Nv(cKm06QKP@AT8R;NOKN_FA*n2ux0I^}_SXNRB17sP*`=S$N|g+e(>zOU7szAx=#+}-xQE%yNaYE_Tqb8QFIb%XXEKhiv|tMkHxl*ZHq^{m!csS6V76tOKCaSJl<#pkNKrC;xwtY}S3YFn-zsaQ7bWQroApGwyJNs*kkr*mP`KBZq{&n9X7ql7{A3zNRIPf+Yr_v+X_ETNH|s`qS3o}=t5U*XxOJkvFyzNT%K{9T4HJu_CBQP}b+sU&MD@TqOB!p_0+dezrDL5EvuRYo`HIv`J3>&^_Lr?tr|d6Y6CX$ZjoG;MYKj`rpjTk}unDAg0iuWg6bHT@aK{hH-n4=((b@**`^y}va`^)`N?;%oDo*x8x0;|tV3)E!-IfGZ+Uzb^U35r3vk&WKVyY4T0>P5at8tLZ=GtHzs+XW|DYj;+6v^r+pcpwxaHp~LPq{*(%MpS(^fktcatlnq^L8jNjL`ST1(dTeZb#+l}E@}jH~PiR|x>y-{v{y?>*=4CsjT%&x}kk^5D!rM+{to9T%y;Y#f6N%X^+tc~#y7<}c?iNO~=-f7yUXj?gUmeq5dSXD+(5}}PI#c?p1_Ax=uNogeQ{ib&8?_;GYP?<jReiYYt)e;&B76xM&L!ILR$>G(2`k0?i9VP&u@GNGtR`0CS|Wjn!v7$85Mm;Y*oH?CgRl^yMAihZB@$hDBhifigpVXriAlJQ_#GcbtRm*)n~AyjpZIO8C$SbEOcWD#Vj8|47ZVC1j5t92ObjD>g5Q3@yAx0GG<*^E2p>my5#5LrL<*6L_a(~ldOQ!?LqvkrZ{QP%^#qTYg8zm?IFAs^Ze!oD@x-shJ8ZCw4e&?dY~nJ0f*3^1!HTdi_%Q4puEJ*#zkpp-5TghL_Ye>fMI;jroJkA?yDO5NC1wL;H}Rvy8GJtYO-*FrR<O!ofIk(_0r)%dW~@8dB~FwQR<OIDa49j8U=w?Zg+vU|iwGeK!H(YI6YwS26<k4l!9$1!B97<-c17Z6@h#X10wx;q`}kZUmtYd(0sbC1pXe#Og+0SEiFL$#tfveG`xb+!p2D33O3c8@uorj=_76T9A5APG((!dff8syv6!<&@c2a`}5y{vmyj1oZF$*6~oW~ClR(v@=5JWTyr-_UBAYvsk0$)sw#XWczz&{-)2rWT^=uN@}ApXI`9&kr*5DkP_hGRqruEytK*YQkn#h*AvBof2%-eAoW_-gDBAt6qJJWc^vLx_pE8Ry|J(MNUzdyb_N%ZVqLR2D`&!3X1k#1ZiAFtHM=1hF57J-}mdIWZ6Hc?;2(_=44ez4;T-gaLns$77cO{=I+^BZ*eL2JC4Sh*$!F<0Rlu6j+yqZzQJThw)BK0wNGaY$S>ZIi3Z68$yHw{67OWvI!wzNq6EHo{CSw_Tj0-cl;A>CsYIk@?gT7Kvs4E*4)7_;?s#0#2c_r7aoLj2tsxddx@z5J3eC~nLl8@6#s(n0Zi#eY{Y2HgO9;F0n-R#3^5ci86_TIjYI^v3K3iJ-|=*;1Fw?pBj({FKz3=O6km)Z1WttDHW2@C;wKQ7xkL)Ue*zN_y>Ss>YB@0wmjkpth)|-2m=2=vN3e)0TtXZG{F#jH0eSn5U%@FNp7?-y5&8HZ_#CX3;1Yl0mjM3d#9hF@O8h@8f*2_~kKM!)06U&xOqn-f#<}=Iu(wUbA9xwI3%dajHscJib}Go(8iGTd$6TP=p5gug^C3J9tHX`5oq*AOL3Rs?O?W=I!UDTA5IgVyVj^)4n@vRHMfh)6IKUrFEFm@#-SMG#55SoqP|K4+B)kD5ash8Q;4?wK-FQ#pC4Lew1^8cK&+#?*b$mQV0sI|!2R??FK^zD9+k}4v+M$r00{D9p<B7Wf|5tnp9u9V%k1r>ha65Ja#6JZ)jNik;081x<y+g!)j0WF(9)ASxb>LZ;6U4t7FuNB~0_tN8UJ7a~jM$51gIHX{#}kLJEJ6e@I4~a~82<~OL~JE^ApR&|&ntjY4RGDZALGB`ejra-_$;g(4<+8=dORQS{|fdPUkjq1hUJ579mjWo+DIoXcsibkKLXmJkU6o-7z?P$pBOBAg~#LH0p2C}d}1Gn*kNoZt^)bIgarYOh{cl$5s?d!J;N^pY>7Ap*j0s>%WOm@4iT&IpNJ)R3CIeQ&|q5t{-dC7_F<!mP&@%I1$FcoE5zf71wbo?0sg<ipMs1gfN0#qt>ANS!Cm74Q&!=v0C6_BHk@d{&Vxvw1uD3R@BxZvz%xKqtOonn;t#M7_!wCgb_jb7s_!D!OLhbAj=#cOcrvK+VtgNV6w~3!*lwVGp@fVW3=|F}P;3@)4L^=Q0bJdNE3r+uR%RgL09P=u>zVilz|3#>Ol$?=#O)v}$FPxrO)Pu^)`d5KpZ$oj#BB`5yAh87%2_}oKLCDA1M&X~zFm#a#}<R#Tmh(O0EIn@-N85F$M8N_9Pts~ivI$T4hNpn8|?Qp;MPK!2HTF^#-oWkY>=!8$MAnJ3Lgj**oL=YRxB4+V72&3pdCYq9w5sQaYi<ZxBw#m8P5dx5o{jNp90_tcX2O#D)52%_-fpTNW^9m`|)Dng&hEYGvMeFP$_j-E68LV(TN4)A3;@K#nr$k8vxpoVBhcYe)tf44VHng11m4URp8nltR0^VSn~>K`%bXODZmqZfNv3l8ubTw@?}3^Bz6nb=WcA2Y(Mb7yCB|t;5;_G1KWa)#tCdYehlCrNciFVftnS`1`u^P2{<|i_~LEZR9r9H0Iqf5Z?GjmSycE^{5GhXbixk2;2C}aLy2<i0yZ8fZ7sGR`vExBi230U00Ub9Mk#R+Z^t76vQ7}a9zf|+Koyta)4_dW!iu#4^)A8fGA?lMMfh+$h7bV%KmdPO_$}NZ%LHA*8(c^fV=@^DK6wdnJ{a6piZ@}?uo&DQ+Yd0n1VMbnY#{0unF!!tg8LFf@N;;fY$8}=0r4HH!2iS+5KQn5KY@KN2AZ}G#Lxq>C?aNISFjn_D|`p`7wAZE;xzUeR6`fO8&qQ`h<`o6-ydM^j*IYB7z%Kvf&CCf0I>taKLlTaub1^Bwt!6FpzZ@fl%nu0I0t+#UzUs&WB&qP<YN6~>w$XL0nVc!OVuFishAkQB0GU!#Mr?7J^(d+i{F*S5k~=Eui-G>fX|T41F@L~Tx}Na0!rBp9|peVAkg0a!0)m^RxW|PkHMnwWkBstVncvC$N;N90ax+hD*^t8fH&nh8$^C4aMTby2jc+zJ@JX4JMbrJ0sbG@eEb*LFro-Vtrv*fS3CkA3ly0NdWe|-zX9t8)TJ2fE6W4wXTZh*W=|nb1J<WwJp6*}5{N7dXu3ZhNiYaGHW@hYY`htNjU55?vl*|I%_Xj5<MFxJbm9~Exd!m33E-at`13c=oZiF|Y$?Fc0^X4WA~Oo8D+ffs9`HGpxQ(+2J%|{AF9f+0;U<j#f0_6hxSu~!h1CO}S_m{Qm8b`t8Vu@;2Xr_aF9bQO2KtkV?ZE<piaD@o**W06Caf3e0agMpKZeZ&YrT_o;g>N!@gFV(Jx&0TgDnI;xe{c83w-^c%#7E_77|UE0rV1cKo__ac<mGXJ(dVMvO~a=B7jqsVSDk-pbjo#J3#+9j_AVr0*>7VRWuE#q7dYIDo}0%P&5o=F%qmh3pasG2?#r=O(CuWQB;7gO9k}xcf3DP!ZIBA9av+kEEa3Vf`L<P$Aq%afEAZ89MpR@P_;H}J(dVi-Nf5L@8tztGacyv87vp*e<A1uVgLdr_8Y!a_A7A&xKk0fng{|bzXkpk2r{@0_Xbsy0s6U{*g4>a0^mjm@HxaBz_!u&X`q*v@%2EFBSEKn2H%X=;8mbj>#)H<C2D~OC_xYG1a*>%Z^u7?_)CcOz_mh%4B*pM;1hlzhpS}6u|F^f{NEYSe~uT+bJo&FZTW(0qOsI%@o$A&Lm8SM5Z4_hnT1ZHK82!^v-#!HT~(*5$LqftGT`ooGc4KqiDARJn@rm*i?#n0Gc+emmuy?P{f)`SZJ}~>L$(uLXzgLjuzl9w;|GQ}3F0iHs?f@r9IxtMiyyHV3<fj^*-S4-``JIZ-%@2ITgA8Nt7wo@<H!l#;&rFYsB@M5$MaYxI8O&PmohYm$}igYSXn%d>yKKt_&3e$$XS-7jsT<G+9HT39z{nRM{|Tip|#E_FYoTh(5&T6rj#NI8E*SzSuLu}85Mb%H=LeK9kJYp-<J-c`cfh&Le$&370%b%${3o%tXuBWoFT%<oDOnk<mT);sm=b##c@BhUbJiu7+uz4$Sun^1hA}DZMVfa49z1_Ms77oXuBDfR>C{7EBXDnB5Dg|gDUAK`atw4TVv~Cf6KE)b=SNyGBo!qP74rcsTt$C1(~iNL3gWHq0_`cl5D|g^0&M-sF`V~BrWZNGIVE<wVc7oF>56*d%2wfxurMg{(jTk{&0)<qUc;`8Cn{m<<azfcrdyvd#w9czal1sF`p}T1R0I|`y}G_l@t}lM9;DnIK8MW+Ye)Lm=&2<Wz=2`SkGDIx)GQW&d@xmia{nj=aFZe^$yD1nyW7AV@g2<*{jQ*R7PvlsPCK#-at6e$acT-$^>{eRW3IjK<bPvV>TL({-Jq;+@=m$rnrw-svJXfUkigc(UxH}9R5lY99(N;Fb0_~!&41@^cg-F5Zls%PSqSi@1cU||IoQ~1k;Nj%-d7MGua`TX*+W?i=p{le+2Hqb=wlflr-IPK0D2s%bSDFvM=EmRjPv=LQc^Ls>1$OIJbIW0MnPD!I+CAORDmP-KbF84ab#$^VV77KuIa5P4G{+tT-AO=C6yG2v_mva&p3C6%0*F<x<!{2a&6V4j~i%9H2GEA{a6^@=tgN^JZvOw=8lhX9>KbJlwS;cpj6Xv6UjoU*@_1n)Zs2Ar=j0xD-SnUUaSD5khD&<LU5ohBH-{$k!T%PFcdxFd$iIJ0}wLcYLjmu(@(PVjEd*>}@+t7jw7z{Ls(j?+(<n#*ma~h<8>YgRzB6xCa<EiTWT+=Ty|&n<Ke^+;oJqOOVT`SFxAXMV{guLT^}?x*9YV9Yd1@=Q#Va-b#$Q<6N-xPp{VKV{DUq8T8m};ttT=vgA5qa^CSanxZJ*^7lFhV*>ZFV_e|_?n+(&n#BwC>MtHnmpYG8U+6u;0b%2d{~_x`KbB|YT(gbP27>srd8a8GTh2?OhLW;wtF<GMVbpx`PwEMEgp%p%%#*1x#;Ig2PlYBH6jp(HF;*MG(JXo@RM+DNyg9I^YoPVK^%uuD(=~lnumefgKQ=xgy9v_hz(8RzL-Q^-+Wf@!FXyY^cS$z6-z$$?TXDdcYHSYSLv#Fcp%vV4m?0XXe<^wxv<>i$(xZ$;w1?k=n&XI<)MroOk3%B3W09TEPn^#cd+nnQ`?xdVzSLPUrn>^-^P2OF{zEJk7P4{aFDNVjZ_WsAf-}dm$fzf82UPg@lXA`@)}%_7>xkx65ksRe#>3rcffc8p@_z^$^Ntw0hm=EGs?>VY{!7^abU(7fdcuAMx{F>6DKjuMUyQpY66Ynl&Jvt`%hefhwx*A$NID|=2YQ2g<+DM!2VQ6@u|){tola)I0tRDR5I1TU`Pp^{5=JkjmibR{<qAq8J4Km({{_CzeO-}jZ{Tf23z$E-Pvn`r7#b#Lsx8el9`5ZtiZ-Er8Ia_*d5!J4(~ta2VY(P<bIxbOaO!GRY}B`$$9jeaG9?-MNKR1GxmO~)JGTWy*I<Zu6`vanUk$D-%d_>eZm-mv^c6eZzWUEvhGsCgzbJ@*QrJR$6F#-fV1(;^EWyYwCrvLi?I|thtQLAIc9^xyS16+_1gsx!uuCALzj-2msdxf4JNp-x8s<yyK{_)}Sirm=o@oi=FM^|4Yu(2K*lY&F!X5%&V`K=+>}ts^L9g7K=x+05&IebtNe0~rFbNx2O>jH<mXmLj2Drg~TZ?6)qmG(N2a57&G$cRG6o%AGCq@s4=2p(p#TyqHj`=U-7wOMNssjMu7;WJ_=|Dk|;F;hMpUu7%AfiX08?EO>7oi>StI}<hg*Vgq)$%KO5}Bbr3f4ahS1^a5yAfE>Bd40$Q}`X}V5S;a{z=xqZ4)X2c(H~p`uBlJe383nMT?%nNHC9*>?Yf6f6xr!JS*RKTEQ$!fY_VfZgW`{mxMqP8)m*{{mAAzY+m=u8Jg0FA(C&_HqLP8K<GK;AMoC`8y<*!6bnqWbUyPJ^KI)YzDP9KsNVL)KY+_%^hW-p-}6sI7C0YSR!C~{XZ6%s_t{fw;;lXD9%ak9LU@6-j6N-RA&Fy5u3#{XmBVPZ(4sGvjP5bR@+_ELO^NzY$)dqXmtcCgchD1PR^_jx5C5e#EB_GC!-w22qWNS7A~fFCy)`!a%F%bidg%jEFWzL)2IgqvAaXTtmteKEyf#O>jKg3^p#>J0Y!L;z&eqK29M$?o-*T+Av)u<B3yoR970_B;cRmH*;vGgTK~q8)jGKm^xP48X^cP8)BuunDySp=zyG_`iAAoG9ML84s66<P%mV|ksfp*`&0RG>q=5lUXMv;A?ACZXZ1;b1o<5USZoAoBPqkAPOJR+P)O?M7u&X4|9k`4T^zxA+0VK>;V?CGL@)j`2?w#C6qq_GkkTp;N0x0$|c4S-@00WC%%w9a4#;}j&Rf#4+MsX2)KSTbIlCY@Nhzea2y7u-ZLz5YYoIdWZ>aSS{}G9hFv(Eol_3!p>xHHI)gOSqJr?RU}Dg(h&dlB1#kax_E0`!o2cWuJX2d#?DTFSCrnn8}=Per?$Zv$z$O7^=a009~N#ZT$`n;xa?Lv=gXo-8x;aVT0v?U`8nc_Pf0DvSSu>HY8Xy*H&(GXe`it<~mn0d7$h*HAf%Hy3QMCVc7nGv${)szE(0Ad#n>H2O|(|lKc@FWs-#Uwp!3+eMV$&QIRAlf2U<Mdp(ql)YDh&kZxQqgK-jeTGUj4XuNwv%`d`1Wu1|!bTn<Y_qRWzHUu2BY~tkcCqv<7DBO{k5AwCvILOo>cuRdib0UKgb>19jJT=Ag%~4F<(C^GUr%M$QRnv_*+P8v}+Ls`n6O2#MGte|Ln?KDOWIvqUpIQ(i5|veoER!6&OP``&kRz4j$geO;$9a7P`ml?RmkhISbssT|F*mx#2TiPL6itpSh<qhzfGl}6)@RHrksy*~OP8F_IaA7DoYl=BCkFN>l@SKV&(fKBe@Pq3anyLESzji}Vb<AZSYpvHl55uc&SzdPfFHf$-FK8AU7~*09Otd5@Y3-;ICdZR>FVLsIsSg%AK|BMo1jp1O4)qFUH`^z3`Sf?hO@W!Kh8MkJJAWazgGj&+j`!~qvB2T>^F5sB8vTH&}!E{{*vh8>`B1CMj02=vC#W~gy=W$XLn5Cw`#T^g?=tsCHSN_1XnR}<O}x#%M}<do$6-*ug^Tz=5pp6HO#Z3pQC;lU*(Of_TqDp=MpodGB%ZOvu0Ml5B-a8HJ?LTgEj#_Dh!<L?2k~qm&_Py12e;?2HIlEcFvA?p$~;b%vkulsn*P}(IFL1aq!IuhUN&fzg1ydRyLCQNF61mMf2frRqSw?eUWLI#1TH#Zle{*9EpTZt5uim;V?AK+)4I-krha3ZDFlFdaE|8$7$DT*Eb-j!KGJ=W-(iXZR}aXy}Sg=GGC^K!H6-=rDCBA5Gsk0Ohgw3%@CFfPSR^w!RP?VO6DkXv#uXHO;SOH*Hl-W0_$r9_d_de;}O)EUVBU$U;ZX4glvP}xkl1C)G+@X${aC9A7%a#u|v>DJ1U&P=$o@!ST0^gm9yPai}jD<TGwYX0$OX-nEgbWFgrEPIvmwW<1M$HoV?yZe`W)}9w6=%ymW1JypCF2B#n-+tDSS*#ng0Yc1Wo3NaY(SUR1-MRJ(~8m&eeo&btBsOdsdT!?p-^ij#Z-P*RwHT$9!cyOXoZfAA+%3=RG-qM55Se9ylH^jU9Mf{xJtpw9E=Q7QJBexc3=ONc1bdedJ=&(OuvnVi++8TyK4taL$@q>`ZtWe>J><KH4}=!Zze^`vxlO+LAu7K&$E;;Wz#FD{oW(N8A_3gyUk-%a3rRL-QK(Xfx<XE71^6dII&$Rgzigr!GX`7>A#eZE0`*wL(&VZJ;xL>(poek3uR<-=8@%X|e#j3&n$KOrPRYT<#RX~;B-+PB1}hvJxPj9bkL@!)*lPzK|dkbmJLqCE0n(b}qk)U&)RRJn#0OwWttEO4yzIcVGuvvpUEXBa1qgS|NU42H0(2ieLeZNG8GM=c87<J0M$kM3nX65SLm<gN{67x`EZLaWi1!kC)Wu+%UHV^w&TD8r<K?M{Wcr({CzGi0rOiTI7n7BSFPQBg^c7x;UfGkC07(%t2sfIp5l+URHKB&&(H-2NwbLe3srg~@G;HI-JzA(|qt%|upnN#p~0)8(fv0{TNn$jEhQZ!zh7Y~L^GmVF~CiL9sZRoBzAP1ALk=?>l!@=rRKl1C4!3<i3_hVR)G2p4_Bk8y`N#}zL!5422o=8D6pP1J0|=#XbnBB?WOW7;Hvr96_s$h8(D>E=n~1t(m&+5w0CMXi8eBR3>V_)E;ogMEe10|QALHG=y}bT{}7IBx!-JBV-`?WROlZAca=@hx&pKr)51B`*Z;$bG@*g611Gv!26g25}7%_ypkhDf-0_KyEXIQm*jf!Z?OjkZk+G)46(Cf1s27S(eq-p-3HSrE;kk+Rr|qpW#+h4VK{o*m|IPtn{n)W7Gl1LAnB*S=UqDm{TOL`9GTlmVB|zwUYT7oYy)7yCM(KuznL#+P#f>9{AC<P;x8!rnnKAO0|XW6fJ_8h8W9OWC@bb&H?woG5jR-B^#+bJihA$Jv~tCI3u)*`iZNB6FA#_w~~FSCfJM$bn8n6C6VC#GCX1n{f&FNa=PJ6_wAC+MfGSpb;-GlR#W{fe%_#~g@#vJP1m87bhn&xaDG994xo3O2aWGVX?m&crKY>1Nc>!4h=QP(f-e!hD79l5+9l01?R2~INYKwzhm^SDkPBS5;}J5b$DWd;=x46jnxD3*?0Et6ioMZ9=!1TB@q5k+gcVu|>Z@1DeC{#(GQl&w+xB;{GGJv$4w?%(N(xr$x8$c8&Ktf!yODkVo1uZ;7H@{;qq)Q0ADLs@hI}p$7G`^ogk<z92iL)(5|}S?`q|f#jnE&$ieg;%rZg>tq3K>xVN*z-Td#_~N28LxIUU;Jl-BV}HEjDk_fp<|svV}-QMyr<)SjOhOM(~-hgXfWLbAp(PL%5ED9>kTEGGnwE^mnd8LE9!ypoPH&gaGm33GvcLHW;M{aHHFu@{x<O1k0fIpTk^qmd4}+V#*mje2A))66dI#e2eyfj_d2B6G4A`T)X_zas}=KRUls6?r-$)n~LjiSr6A6t*Dz%6P_m=xNTcHX*$Q9$?!RQULn%J^Xvte<}~b1kxmWZL1B~ZS`hoxdHHIRsxELca-Ri8+|_q-Zvj{=7*$4Fc>1lZhmCGC|TsZTDB1t78}J2^{wPX+wd~E=xf1eyV>}K^BaFY1tIHn>3|P~f`Lw@Bunyh<xfr?99Fs{lII-czUHiRSfQAbMrsUsDRe3S5733r&23~bG_YVF-A^J!BE{P!^U-Y0N6rK8AM_IIJWfC8bI~%>xv=W;ogriOcgdCILxI19RGqNx<qkI*S+wY>Ff#kCAkfriXmfNU&x#f^pYYPj)o@Rd)FP_k=8XjUzlG%!_K8x%S*~5R4+T3*!=r<p0TEp;hO^zaB%~0bm@(u_ODcTPmB}3A$6%BiSHah8TP=eSvzBK$;J?v2$}|U^E&Sb-$sAnP%gW_kxAJI~56?2C;71|wudvmyO#Fo39ny&_?6m>oOCAaH_`k85Nhka~ub3{eY!KE+0_jNtXK{83;IoEP(~EbJWhW7@^N~@-&n1m^M$ItCdK<^_GW0V41M44lZ=OXk*RedjK7gSKwq1Z18|FCw&cUTWA<F|sIl_@y;TNG!!6jR!E((q2t+#d3>sVt&Z+tEq{x`2s=r%b&6+aLzwf=DR42*Pd7kQ8x)Ju?H5tj`^53<Y6jno1`kYRm@0_foY6GzInJHcsWxm4(&{TI7`=Q$--;Y{vdP(@(h3NJe%{3_;EHB*&=cY+w2zXO~$Qa7Wb#CejelLQxz5pAbc_5p71fL@_qA%l=-=0x^AXe#qT?KOXWH-_elp#{C|JW7^2r&@nh&B$pMpw?KCl^SB$E|e8+aC{2%LJ-MRyW4SGyAk;BSx#}yCc#bQXXp9asgaPjrMr(MzV@*xfRek4%O-H<@>ki;*_)w_l72zm!G5*oN$}!Iwf&W7o_MnLQ(#>!jGh#yODUnu_9Ev<)nur9@dV>1{Y<nmxDCwHl*R&mqjs@<px9&lK`!#@<5*wzmUoLE#$v)LKGOs*m`U_dXCCK?Lmp`GWiSNrdZgL>NZgY&JLBkIyDfq&=n3SI@F4Fg$t&6|5SJ(OPoW*0N?I0H0Q#{}W`Er}I+@}jHQ<w^?<B!sn^^F-HotI=jU6U})>N+GuSA}5_#v-Dmx6jZVXZ>;886zi?MKmZsMTw^>xC{x^pM`ibqe|yffEz2H~GohEp!<?t>kDngJFV~ASwKR5VmcG^G{0X<A?rjO5}hU3bhvbD`16gFjp6W@b+8wh&`G!feg(!Zkf|%t`K>fPPj5eIl1o0)q+@iWeyKI#v5CD*vK-yVat#U1|Kkw8UoHQ>g+qTgHr~h<T`qpnD1L9^@mvYb0S}pE3dl1-$>ZID&BDRm0qr%T6_)QIm;6p{Ys1ZE0FnUe^GI+1b)B@({J%DqXt4@g@TC6aB0;$<4n$YcuHw_F7S(hXB=N>El+5x6+U4s@g5PeRaXypMLa6^bv@HxF$7ZItP|{C1zwV2*(1PwZ<4hyau=E6w6V#azmr!&_SUpnLnGLg73L*y|L_>JpsbL^=6-~?(l^3RfO#WFUt!hRlCp;&e~S8ZDg!b^1%h|xV`aO9JuSwfJmC+HiPasp^WIX6LSBOT)$imSWR$(0Oh&gwsnI{YmpQ|Dev(xXUlXH0sLQZ#E6217?Liw)(yu%W^z&PIAx@cixKJ;+f!N?NjGKXB&`9TY$Zd)?CI<0L_0}+?6m?m9)ud`4fO;t~7E&+iI;zXLv^qm7D0V<JDWca~N0M93o#jTf5l*-Mpl)!_nlAXJ0X~;%7fG_6^SJr;8TMgLBCyMOSL7u{qaPvORR8Ry!dK9B@;3Fipu;7M(1ZEa-SCxB%PB>980Wb3IN38G*uD<sM1Phn7TyaF2|TXtq*3lRWB{|LJFQz5@E0ZDXmT^a499jx>_KyUAmqJCUiOEprD|~1@CrTk+O*SD2J}xW()p!=e(VD$nI0_W3eQpN3-?+_`aiZMq7wU1WH`5hJ-*BVlzN|$L$0-qp<e2kV1BNF^#-0GT{MK=MdKDUyMjF;LQUPFFWcT(;&fxmA#Q9*Z_;JHRMeRJ68QB)GE&%VUT^Pk#6;-qYOl|(|11)Tfsz;_Pz!S-xsn`$tVC~-a+l6~AviCn`AL+jEQCGP`GtOgRFo{0X3<{GOgh!}6`B$fgk-Sp@OB6>$Yr<_$^r4e$f^^kIOMwT@OESn>RaHG+Y1>d*(KdtFxE0m*9AJSN8V!INOGdMSMF<&-?JgN%t72YUh{JUiumY0UqAb+h=-N$kPwcMwW<Q8&UfP)<ITS03UF2#3*vt&=(kFXNF4D@Jjecyit>_)|0|zuxdR=tOsyh{hVnj#O(<Jr7{EK`PA%V14EnL4e1X(lQpLC2v9{8(>~wZ!ZZ$lp;-Oh?&D6c*uCqS0JfLMEdy!2Ve{g=6aeD|dtz+0e_CWq^$Ns=gj=_0Xi;r>iz6oe;#B`&RUeAvgMwCt3F)Tp9V=!6;4;`6Mq@;l^c4Q&TidJ>cu%|mSYCcjv_S7OCbc?su6kyvYh(?BnEd$R}dY2Zleun#7-}9$LpX7`U8dFmtS%yqS`=QdJbD?tNDqjU%5o{11b_@s}3hL`H`4)vLi)<;pc2OGplD8IV<<(0N_-k0Y<Ts|>2RA=q?c`1;<7<P<rvm?tgUiEu82%K6ySLOREs3RnMwdBOTE0{(oMoJy0sA;FIY$JE=$VMm<o;YHIPVz95u#b<OY|bK3~5GviU*W+RT;&-&0bZTZGRPWxVy}oI5s}Pxgd<nMS<RG$Tz0tme*9Z0TcaK)ZsM}oD3h7FBIJ*l~qS8yr5!MY*n?<M9L*Y3Zp@OUm30#A{}bW4O;2^mG<%5K#2_(pd-8&oLGBt1=~DPA3|QTMzO@wTX|04k8NK6l9%Cp%Sush_qqzb-w^jBWUeUz(ID;Q!D1XX2KEnh>4m!a$R=$hI1fgJ^)}=<u99PsHp?XvDSF_X9--ATB)5usu#y97xZ@400=>$*S164K{KJ7Cr35)`dA5Pbe2c@C!atgS1$kzeMQcz2H_95PzhmtNcUl^#2IG9`rqa<sABrq1srOJU{Tvx3$#*^q%5`*urBnqJhRiZu%^n?+!@mpInE>&6Ob@LG^Z(e&CMS$s2{{tE6ggvf5EzdPN0vHYMa~rs7apzny{w2S;+%m-lSAk#-DtpP342{gAKRvgznmX!Tbb7U(-Nn}hg@MfW;tWSeSV=fvN8k$QNCFy5^DXyy!{Vy3oR7vur~{SX5*5Wyl=MYq|`ClJj~oCRCzBog&=GBpM``a3mK=~2lQvYfi!c33%Ri*-xXOoG*>G5jV!j5(Vxhz_RnQj@i}CS#YUY)3XC~{`$4|0P>d)w-OG8J7i(&8PYC_3W|3q|^hEJo^p5G9W(pZ(VW2L_2V)()Iw%~>+dq~MqNW6^t@pWI^hZ%zuCL}OIn3@WIULwmv?BD3{gq`kVi&)naze98z&t@CgFm_pk?+DvD$sd7@<>@tw8vRdGp+h5RcRZ-7?`_`uGLK<8zOddektk#e)^Sj!4X~c!px{z5%t_KzsTm?LmzfbbU7?r$*cO<@LYBXz0MWR8WT0D=vR=h@7`~0-Jwjld*lo>&TR_V@9=}yTg#+ppx62}#oc*AL}ZpyO3oVT^}<ZxN2u<Dus3;>p9L)zzO<9RX>JtJi8n`ac#!T$VH>rBe4l?e?2(lPwU#Uc^RBP(TSpzFL^FyVjunW!)Jv!>@9U^zjwFX8q0CSG*?w19x48=|ezxX^I6yyNZM;HHupK0qIKDV&&c~cJ$N*ABG0A9sC^|m$B_-28gD;4hZ9{6JE6#)Y*b(*sY80vx_IKZ_nH)W&#2r1@vCX;J9Zuu?)WGfLN@`QYE%-lEi1W1<3C@qxpe>HItSzGc+&9R4aZ1iei4WUE86A5BgT%IQzix3k8<BhB<wkzBtN1n0bCmmxf7$X8QaZ0yf0h1H8X7&w`~&_@&$6Ah9I0T@5rR90o#gL&UL?D`6Z9u&RhF(&Jl^UHCrfYJK6pd!-KC#QO~MUqGoQtLVtZ^^j(n0#FbW)}{dNNV8ByG2UnCK8#@p}Nq*1}ei={X1vz^+SyHvLJO6Ue8&G?8@BG@9}*FFyq0LQb7!Cyt^=-YfhXsoC}GSUl1PiR+2I?%NtSIt%B62VIDTfo+J!ktuV;dJmkH!VCul3Dz->6yeN-QyAlEOc$xH%l*BDQ>9kras1IW3p_Q>|4p*k~5WC|HlVjij&JH1o_Yj;ZDbmoW4%6b))mBXprR$GcvS_6VB_)spfy@t%iDrMTRjn+#-Xm0J_Q4GoR|?#kaGQ#U}n!S|-R6)bVbH{>5`vg>Y|jc5rXHN<uD!dCO+bV#(RcBZ9Zu6lx9~ljlLtb7Len?ojAUm3PTxx)*N~G!K4etrPDm{SC}}6+Q;8M)ckc`ZrgOpkL7n&Y#Ae+<TzYN~CWDoh<4PFJ-HEGeh0X*CEG2{c26V#v>evZsL3q+!BQQI9#M?GS^3XOc)8r1m0)GQG+-mkvZY_YyAAjgL&p3!Ib!$)koxXb~EFW?Oq*H2Ru@YnMwXvGpbkGvjs2p<s?Cmmd@1e2K|6{Sf(o;y)W2onCP0CqtCe~?6fR)s;!eOr-T!OdQz7y-PsY)WAbNsUiJjQXCYVO$Q7MN`r0?bLq%t^|CKBv<D7W48axr(qZ?t*<MpoSp$nuxME|Mp3;Z-lFv2w#`6M349_C(Ry`NWy4lP>l#zhI?d+g#WF@Ir*fLw0y;u@kZmfAr7dDv!x-WW=#=e7jha0e@Nj5C2XpZ8V}41J&!LGuNZI8px34AY=EYN7YP1q{twOS9-_N2+rk@3B}+2IuCuV!3BTLq&<gvDEa?aoj5*rf_BH7j}P#A}}4yW4l?LoCW50jwhyY(E~$W&PB&}%Od!R-3xfa0_`C45!*Z=Q~aAX)*#mUgZclJ2)S#EH5_4^db`S`rs9iH;pU638PF7+(-agQCf*x1SGP9Di3+QInLIEromaL2>1NkLyO=z2QHVWo3cDS?A)04~g*PjW%n)HXq~Is;W^pSV70efaZ(qwdOJl4e(=+O!>rZBN-Yd(0p?f7mkQ7d!*_8jnOwonx9qcY{y?8|FNPh-n3^UOl2mea;hJAY663)mS%p7b_a&4vlwuA`Qb-Rwv5@-S_<{Hj<_k$vK4uf%<cR*})eGstAgw+eVd-BSW$)YaFzQ|w$ZI_0gwejf`XezRS{mFVMM+fq|%1Tn(5vMb^>UNJwk;ij?clx-N+ox@tVqK~KQ1TOcpEumJ*671)fKr&CU(zhl)*&p10bW?;>Q-+3CotavqiyJz$OG^g{vpOLTchP7v>AC%K0&sW90l{42?a9eC_z`m*YZ(@L_|=u9;vl!UALWeRDWmx(t-BwRZl}72XI(Xl7^zK;QV5=)RupjK6HK*@9U8-5P0QRFQG1(HoEi4Www{4`=~BxaqbFZH5u6Rd%<cggAt~0u^A<}wE_LlrmEb`Snu42MA1DZlhA(FO`0(JJNY;45UsJC5cVm$4C-rzLE{P$`C0nVmDZ)wBJVZE>C|Mm(Al%{n_+9fXJbF8KNJOLmrO!N7G!|?m$Q?3Ecip!WAg!NAC4z?zw0Y=0bFlf2<?ja(;ot-{&VJ+q*kz9bU2~|_+uQ$$9|{0L{P+ejr8NK30hnkET|6X%Ze6kLBhf*pF2S}I10gO6Xbp!I1%W%i~AwsI$4aGoK<w1)UW7@<li!xhOWxyrl3*zJM8bO%7PV)KdmE0J1dR=zKI2E9KEG~iEgvw>7IPDXq|LEHO#GYP_&*ZDBeN(@>Y>UZKZs<^iseg@cc`tD;F-1%%^OTYq}SeuL#)bRzP=<t2Qu^M{`4Gn>TA_@E0Q2Oru1THBZ6&JpIalaczLEb8cIHarHo&^9DtJG6-D^{(i&H(%OgyeI~_63#0?-g*7`hySbnr<4vP=Ht?j|eYW;a)QGZM-7h;AJ9bttwSR|0!z-atWj8|pV8>`BWK8HNa2~(L>g%Ym-9mmAym6%Zea`<V&Zlj(*j8+Ps*fwRQ*q=CtJv|IzLL7*Yb#<f7U{w(W{SDqH$p#(eBBFuzg3>IEwlVejk1n~w}#xM<WwX)1o+iVai1{oz7wOM@>$J)f}NF_wtKuz>4Kt5;z8t=+D=Ovuheb|?9Cm_-z(UUF61DTK=UW?_l4F`XuI`q7o(gl^p<q@TW+5zx`)U_ZzC$nj|FSc&Fs;Zf2o0-IF84E66im<LGp;T&Qpd3!hZHj*Ko~MCxJXiYekQtfuXk2<0!^#0Ph>P;LA=TWE|)>ygB8f<Mg|Tjpm1f5bBxVS?g4|k0dYOpO=OB2mfuQ>^srWND#sD-bKN{U$Xe4oQcMn!U=8-)i1h_cBs@vU2vav@Jkk<mqMe^4&yke7P-y}+^)>227H(p8iDS2lF(D9)uw=U<ZPF`GffwKCC`yVY=d;i=^D;w?q+1MH3==(9tHh&tM^X#D=3wFiFL%@E27AU;$Gy3*E~d;bkE$8y8Z$hxneqKQ6jISUWL^IeGak5idR%!b<0pM>2rrPl(Q{VTp(3QkD%ABSeeZ1SJs`iLi=5x$f_!c0DN0!;?fzFT6!<yYh7WTk~@=bHhEKj^Ty~d@E`k6<<%Le$|<H76{*x6%@=Tf{0cSZjUs!C_CfQVV@NnBUnqq~=(CYtl`Ab9vs;C*DG{0=>dg){^<mxs=aDQ+3FSxsWpN9)TLwq&379RKWox#E7|!^*%qgK%@e$KWBuEMwUZCNjm4I)d)=aMt#*6eZS17$*x?9tq8mpUcIZal>UGUUy?IEu@8I;mFASg<b+wFG{|GNSQBp3RkZsTa`J>ApW3z=p4C-}Xw#u$jig^e?oK~DuKBB8av=zv#qAcN6Vc*pUaya$(BJ~;p74=pN+98`JJF}wVI#Y^%^@iL>sf`nXw`&Ja_KZaC*`0z-zJ05Dbin-q$1K9s~vqcQkBG*Wm4Dsfj2xAs-D7AJo=Si5^6&894<TsJE0qz?(0#aM9MeG-^&Gtq62!G}Fg5R5dF^}@$!6$?rmgDx}LYo!JP65wP4-{re^WfoC<5-s@|C-MD=Q!Ir>mnaka5(|4%ldIvIrYWjq6#?~lH(=w!1MZX)``?{WS#S@{<w6hadYqk*Cgh2=WR(JT^n+n8I1HLdz3BG7xI!^%bD?@-;3o&JIC5~K>d+S(PB7M^F)k588qb>!ExD+X(?eRbT@n$-ws`IsF^|FeUI5xEefVQ_AR7Z;AT|>lsK6DA0ibphyBJ@qVsiRS|*n5G_ADuiOke)0{rylhP!5oMlfrUtq9M$A$uG3#6&qag+Mlk?LxphEqH%GumoA9=hsdyIT*lTY&CI&-{^hRCA*iCD};(}nby!d1TWn8P17Up=5&c(^3IvgklxVG&coeGK|eV-w72w{a|rLL`>fmBdC(`w@*Gh|o{$#vnU4Ksz0r4^_0|Zw46)GtLLUJ9BMnocBJ8!ceCBJ!hn^q2&Fw(U(QBfn3c~qs!eB$Dt&uqd)|Z@f=5&(-Kkdf!GcAV7D*`Lnq63ole3h_<G8D(S*67b5>$F=O0<Q^W4=O_)3xzKWlE8d`iG(<(p)u0UbYRVJXj8#+X&|)16^?E*%_PfxhuI94Y7(Wrt72?*CBuMU1akI~Mnn?!(jY_bSiSN*);Fd)YMf=cbq=+n+)!~-P*YKAU{)Q`-7mVT|KIb|cx0lbm*c4BfuPwQn_c9(8op2R4|0Wl6xkR$i(Ek6LZqUJ<Sq-N<SWqs!Em_KVq6X1brm}XNZLxgqR-NM+)v4Q)`7y3uu9~8`E`CdvLWmj!z<==ptlP-iAXm`mQL#sy4Opzd7~s2K@WJDw5Rv<l9A<g)(zx<kOIzeOT8q^H}Ze;aPCj^*@)xpXrzzbi7fMCfc?C+UJ<qB9uj=7pr|r(M<@mdSh&*0@;kuaYa&)Va>XNIl{mR3AY_K-n{+5S&S7DCnOE~)g<j<L(QGX{K)&X$cPmR;LBAISHwd=tk`ZIXcJu*#A%7$Hym6eciT+_Y8E{dvfh{LLmE~3aZaB-T_4)@q-g(cn@L0A0!BqQ%>R`iZO(WDQFd6rY)(D43Si-j$CQySp<Diq8mD~8ma&Vq{&HY9-LP6|42#f9`Sduqgnn%aej2eZN>kRT9!Cl71*(11OI7&R1`30P(c$P)nZm_q*x6CY!5I^=m<@SJAlaH3LkiNF<+9U8lL7`z8*$mIExa)lw^q&$-I`YME-5x0Z7?nyL3Jh~7xg#XkMAM-k;$I`SG5;|WRdRBHPV0VG6bk&8D_E-Q;xNU_Eplpm0jIcI)D3#F^}Jh7eGKWQ{TlHvD+iHCriO(=etv9#rx$%jxWQm{?4fb%Rz%`+92sBnR_Gv;OV3mJWsg|%$zmQZ7|)r-sLS84```TGtwUlvW|@ZEMitagJ|a5=p65R2SPgSIleGPy$5n2V5A}ED=de>HR<QoOuvT-Z(`sy^5yu9H7R<ls@DR>j&{5s9mFSOJ{<Bc*Xu(E<H~&ZBQUilAhkRpC<8C%`%tC=haM1sV$;=Y|KZ>q0JdL!A#uEr6$N=LEkkq}YyKddx-CegH4@n?6j5A2;zIFF@>$=^#+t$Cje{cWu@XWk&@44rkdq=peAmFElj<MfiOtnjgz=U^_XtQ4ede%(^2fq)#D*2bef}D3#=~Yaf(h$Ez6nlFHCY3aSd+4g^Un2`tC*V%GQ$YSrWU69oc?G+V{h8OTtV-NXdW?HGVxWTXBX1oi(1LZn=@E2Y{{&O-d=KD5wz<P%d%RiMD&t$~yR#%!5Zvf1p#gr3?2vd``N^+^XhRTR@9vTDI5iHOf2Xa!bOSw{(wQ2g=>R>?A7#8C>m}tIFToYz^t@Kcb@c*&w)cQ~JkRD9fb-l8DnWL5=fU>`K^h_ZH)fn^yB>9Kf*-jr^TSG7@p9h)G=(bmFD3WegFsJg$EQnYk<&qyYmj)FQYT#TRq_5Kjpas`^+~E;6ixe%_f4Mf=vvqbo9p-&=wIV~qX{>DlZJ3J^PUkCNAj%p2zr)%;Z^Wr0YwcXx_A@lANWZAx~v4O&rK#JqgdD}TqI<HM5%F#E)-{s&74H8#?A-M=biNBF}n;u@h$F`c%q^%c>b2U6@doXjo~NgX|yXbHYS;^Mvw45C-0`m_;wez795T#hIA|`z!;~O@Bm-s$R<l0&~E-F`ppJ4K^5$QwzCnbo#<g|@vihcs;=THMOYPQNWk5RZ$bR=SU+>=&J?Df-<z=kZCKn_swMs*)D6F8UZP6pQif5s^*Y&p>|H8oUkc*MX2=@+2H(e)Q#tT7wq151Ud&Yt2JqRg2HusnH~JLhyCO-igSwcO+qZ%DZRVJRPv({IROfr9Mi5D?7A(i-kb}&B7``*pa;^qw#N>VLiSa}d7;7<z&#fF<U4LCKnliMKs>?nW=4fl`V+{qAK+EwJX%p3N0y<<ZKG+*a-%w<M_yfCI3s>2inu?;wH4}@=PlS*94Z)F2S;-qDS#?@Ct@<C<h%)eVrDzER^!KW8U(ri$ATp(ol0D;m>05ImlNCax$^onFznHr860WkZw;u_#<4+~*0D9j!{bBC9>?>l$r<#JQPx+JcRzq*RHa^Qxja;qJ>YTn4a63GpdJ#4it_JHlM&Cxq(wp(8oL2Zj8VXlh&hzgOMHuHeZy9hYr5fa(9bVGAz-%a~0r(lcd<b8YS_<95I+`PVow!Lr&3!AZNw0%+_cV#I^FK<n5C=Kk{}ykOZv^#`&wow2PC0z9*fq!lQ)=9O^gKT=bS3hQUB#?TJBiozEGgZZW5H9SE)@;@GY!fv8=nd-Z8CH+wGWrYD)a$vl4)Vg7GE*mw5UnG1arP;Y!@#Q8f04n@YPqW3R>4$+c+Cb6CZQ`<<mrg>L5BVk;{J{xK;Mm_uc)BzQT93xyYuDR{&pa(hrhmz$ekga2xGZQA&74=eRygHQ~#24_Up~`?eXSL$nI)SW2QfCVh1d@MAm0AV4s>(e_KwL_(492N{MG(k$;1qB~M4Zi2pswKvmM+^P8}+{mi~_?9pXnGgAs@v4Xd-6>X&wc0-0vd!B`mad}t<b21sL?XJcnps>qa<MEG@F7)W$3SXwg8eTJi_AkB=TUe+*#$#YmJ5hMvgC_Wu8-(V=mOnqpq4iW@$(yhRJXr0K2#e@Fh6&-N@)~XOt!-J`!S-hz>&CEm+CK1Md1d}iSlD{?XzRDm!#jsviTNhs{0aC6&(>jjNFJX!4vR=#8Ou)caiwi(9GAEPZBSgS=SB_-?|z4M4I3>GS(Lp{e%BIZ$F;MW{2m4Q#D$*DSMtUi>nVm$7axjjoF1W06yOypA&3P*2Z|Q9uZIW%9&x@>Y65{huYD)#KA5-KMz|Sz?cP0w~R3^HQ)#2YE5tx{v4iRGzoLWS)jgpj!Y0|5LJ*oMv?mrT?YT{T@tg|5NGa^dI0EI1DH5G=zqh`=hWd<Y*y+`b`(%%=RqU!FTzDT3pZ8PhdW_r&6D7v(whK}_2JWvJ*ACOP}qdlv?jzyB)wim(Nq;=nSDfBM-{+8y6O6H_Fep}q+j4Zjtp$%GrXVpfm}}DRLR)FQnoVxRmcbic&mSx%j6F8eGD0RuBWTG)h2;_l%Fj~b$Fe=lku2&2hp-%gKn=iS$d}HpgAuJ@&xLwdLi?PZ*Dvty{(!D`1vjD1oLTLDGoEv&)6^ir}!hZ!B)#MB&5WLLnR4|@jK9W`ySe+H---;%mMs{)173Q#Lx33N=v1Lr0cm0bN}-zEo<QrJ4qx8lf75iwyp*ATjZya%~gVUyUp_#yA1m#?!(q(HaF-JX$fU~tehDJoyOvo8j4DLljBOUq3z0h$oGT$a#LM9BRkX$TOxdy29+hod?QYvJu+0t*u;aOb;+}t1I&H(HbZZ;1@u*U3izX{1xxug_~J+{##&)MA*OVR^bU^Y>GHbHhHkmNFR@X!&i}*r0B##dQcVPUrJ$$-{PWEXGZYcz4`FRef2IIVF<+#9>P{d{@-K5&*c4S`LmoX2xoOJ*>r+qt4?ht7fadf2{jqd*UJU%gqYl0o-vr7fqccTXXS)F7#Opu>bL%2K`2WWI38CC{Od2hpPrV|tk}gXkw?3F8ZAuy=F89FVDC{b5Pqkwl6}ve?pnkdK9LeoBCh_x(`^ahZ@ucj?Hew%JZqnf@=8>X?(4Ak7Wl%JIO;?bx|2KbLFf;U#KvPDuD=0jpOW|c(BVm0AiA0&hY-)Z5w+k=!j^+ZopaCmw{9E5wuO}z!C$f0~#8OL2EqoeLruCynbI+aqJld3P@L0O1N(QqAwdad^EQmj0-$lPJ(8+mS_|Myj7?M&4IS45<e+9-9&CmkXC3uVVj$V%Yln)~Rr3?c6e+^|4THp~-pmT^ODm&k6KBF)qwblKgedx%fR^n;;ryu19GTo_pwoTyq<Io+_L(`wcet1m6J$Q5B|H#{X%kXV+qOicf)pm%LbSvrR{0{f~jGBttU_AqlT?wP8e++GbYyX$wwQP}q!J~Yap-D(xLQ+q4wJaNLa3BX&pAC;<8v#7o9m?hXnyT=9?*}Pg`(JUqd6D9dsHc9?H%UW!iXEe8BBRLJblvhZ1*1TInE_q4_hvic6+~@lgZZa*lzEG!=dz-iVkPqsb!qkve;=$WX%>zMvt-Kve$GG#M@I5f&F@3imp3=+Y=#OpVM`=8*eW0+<6>`$`5X=@;rBcu-YcyM^rIDUKdGH@1PRepxGb=~_=hDsxG{8G&<XdQBZ|IqW4Lc=JJ7n`x>%NSIlvoI*|~6Y{fCkPSSm3Z>lt?mWVq4MDjEg;uT;mn0DY_a+h9hvU^|3m3Fm<xH&U2S&0#M^7$(D%u3MinKRgELT>-QTJcI65a+9#>DtIr^v*8}h;5-|^!*s!3a<O#UU74B(`fy&v)DQoqOEQn3D#2&r)WYqAUH6`^B;7(fOXuXPz<CJ5Cx|tIgSgFKMOX7*6Q|J$cpO#V6Tt>(FBUoIf&3%=Da_)#7LZ#jf#)~sUkM+4Ip}u(Jy<aQ$X#7}DcvIOr_ZYD<9g*TlF8|>8-yG{;#MrrjR*X|aYtM8OsO)oA$-&KrzRZxobb9@n})M>0z>pOiW>0`-0k3Q#3c3?Ho0UGzz=^JXsI%M3|}2w6Aq#6Vuu>58O}++^rUxUaF>nNA26h0J;^bpddsmi&2PR}=nqw8R3Rn3C6?lM#=Vh5I7a_T&*IC(UA6|g>CPHX6`g|C=Jf@IfFHZc)<u^)zDbjDIAfx;ED4Tu@oq#Aw2bbG(CL}5&RWlK0+l-^2iv7C2k}{<T7j<gopqr4xl#+Xf8kMbJJT1wDR&2c3VUNE;|cpK+Qd7_1ayoF0_$($THqGmDBLj*wS@g$6<b0><k`3iAEy0_ADHsgG1EJd_)IPI9U$%(%>sJ2jGGxV*cT%WlrTMJK4nc}A;usK3mo+<C!QqcC@vdr@zo?kwGxS>0>6EB2Da2d5j!a)TP}>@Jn_eI&Yh(`?wYKVd#|Q;^L*BgL9SsNeRoVR3x<IBw!<OutC*MEIrJCuk)L8c!EYDbz6X8<AC~V@cJTG|_0e{QtJC|<`n3AsJcq5%!%g4;^iquB&p@5>55l~<DE!O#OmC*`vX6j`zNT!UYMJs)h)F#R@~_Gpho4cHnN)ra`V`xkJ5tq+>50^KJPO=p{!uhXQc00%CBDQaaeWn)L3}81EjQ;O8t^Zjsowtf34cqqHEl9v>?S=MoDX_YFmZ2j9@K$OGc9-A1bP`mAC?xQ6~yj*Z`h_;k=$Q^bn7B(2!&cSoKwc*XPu~bx&Ht%Haa+s2kY4*!NBj~e6}Z4$k^V#E+t9-jE=&Wq*1zMu8a9o;M%HdXhY+m5+u+s0S5W~HtjI{EwmQoq1U0;*xKB_hE3iLd<V>BZ_j?Q)d+6m@-@S~Gk8<RG&>2-&lHs?jU%ei`@KE$(}WI%3EWsVJ2Y4Sm>uSOr08a^&ELX81nJ!#{ioy$&{IffE|M!QV$30ruK{|n_&L;2M2SnGt{^YXPFYL#(sg%F_BDnpg)XK%1%6Jw`mO1wl&aqu`W(3?>;(KvP5hZT!^mr*Tr1lG!sIzfzu=~0jipQSz2Ll6p$p8YXr?y@BUlTmVagHVRr)f^0AhgW9Q`iskZoX~H{6IArGMpHC$9q5|1Q&;d8k_z9BF83zHcnZE8rymF2!pRM|g5>9wvQAH|S1lozi^c2j^?RH=ZRvh!gN;rUs&A#e3*jX?(^DeO!p5a+#(nhZMcpp8iTS$&YaF7VSAx0KYWaog0@%EK}c8Oh7hy=$vi%6uO<zRp{q@!41rL1Xmz8vTU#x{G2LFS_Sxxz0g)-r8h`-q@Do%^l@TLbPzF*oM;??JRx5xDhC`QMu46h<_g;<Rt4hu5VT8(FNKX&B5$R=meYl^Dy-y>M{Dsg-C0?&P)RiK*J0Q2b<r#68AUq4tE7E0dPvCfj#J#CtGeDKfAEchIm2vYJl@20GG{Tr!GA_y3;DvgGG8q|1^hW1;HtrgZaMUYm?tTb6;?()ndu_#rSd!>xOp+fFL8)&$==iBwKOlB2l&03aGg*)$^%<XtJ#a#wVWKqPoF4M*03I6(N3FdsHxX8J;W%S9i3pC0P-mdKcI#dh43MGP2)`AUG6`c$;En8kZJ1|v?pZmph@1&u0n5b?=0e&>^0D*cES-X#BxMU_NMd!ub7jVvXgWoKh2WyV?dMt&Y#6DO<EM+PWCYh*^J;muJXXZuX30lWxPd9gyXXp!A>?IRT1vZ>|#$@ecm5X6}T8r^o_t?r#%GcCyVY5KU79skNIOv4O3yv+1w;_o5$lAjm(3a<u3C6&(~Dr)_11=fue;v(7$s_aX$FgKhsk{??Im!{<NxaEkLjRkum9$Oj+7X_I30nS}hEAj18?xA%P#M6VXXrjYy`YWL4|}mR8&|LnbALW20xeg9?jtcG(jDTf|HR;<n*4Z2y3IWHkF8RHTiWp8UU#nUFT_F?<X@plXc1F&xsp%l#Rc%A4_-R2KJGxKq3j=&ej~e8j>(gtyaeq*rJ{Q4#g8P%T=K{oyY(K1mva&Tv)n)!>rdt%a%CF~HyZ332c@f(GLdsYPTCe=e`Sd7MEbrXda854dU0!;GK(3U?wy^#6!C#hZTjPtk?K=EC~SH2*%R5;i)n7GKVo`R?q^<QMqZY^9!Y9D;`tJ?N?8O*^pLWM>yW(d-R2#$QPCupj!{T5bwLed6j;b)e~V<&=s@P~$@zkObtz>&w(Yf4>oEg8$_6SXnU7b{Sifn{L}+kaQ(TXY>vEG$}0nk*0wwl2gT?WkhLBfQKXK%IHvR9!25HL(?pqtuM_9p3Tuo@Eq8Th0-&bW$sMGh*u4a%Gj)k1^MfLx;W_o@)%KTc8LqIfyJAtSf+(kolJ8YxcuTu!~p#VF*cM&Qe;Dw0M0{I)fB1=6zBSaVXCWAyVQ<SAvT>lhGj!}+&eqQZ=|22lc);JImBbX1AedLPm5b%QJf?iwcV&@NyX`$vYJ#+d|OJh|Fhjw$p|a^K>Ue3gjriHu%3tMmZpispMqq(OZ}4Y)U;?JVy9~Jq^%NLZrx%;h$K(_z#05Axj%Iw`2S1v2lGMUxY&^L8m|X4la1l;$g+$F#8Sfq&sl5Lz<=y8=o}JDFY%<6TnBh*CESy>(2wwU<Q{yuaZJ7g^2feU{)!J$ma-4ZDhNB=qje-Yjqa#zRyYvg&xZa>{0d~RCo|YuxMAp!NM%P2!+Djuk9)1BlCqL+2tP>GJ9eT0VUH$xL4KL&JAz0alW%o!z2zeOHG7t;cJPg7qBIC#fJLPZ`RS^5TCe+opv@>Ro(%HKR<uG`hC<|j)HiXCy;XiA(!g8^&n4rX1N`~61@JqVf?gxvVj5CyY#AV4ZSq#4=JQqE<-9qtOY9!sgP(>cQH$_&SeF=6Ixk?>y5JoI!Yn2(S}ovxHwDh|brmpul}|5Ui*vE1X2xANxC9{J(ay>8Cx+YHTlgK`A8N?tWh3DEuLo+{lR2mGn!RCMj<w2;4Nj*K)mm;b-B6a5-bX0WJ;h^9O182zCE>S!{(0FU{ywol^;T*ojL%3d{bJg~)R&G+UHliI+VLWNlpAH;;h9e(bkBT0xL;A7B;0lt;0oh6V{Lb3>neCw%-En`%=BW|6J<O2rK{Yxk`~|_;q`f!Ks?ky3A)*;XTWV^pb+iZ+ymqhp)Wip5@snn**=t=jo%3z<WS#M^PST3MZfb!J9%g0f1YjlCi0`ODy~ELI#M6h3XkBcel{04*#m{>1!ItTX>5>-fOxo^iHSU>O4z>Q3`8(hj=O_R<C{jE;Vf>3RZ@!R-1u7Xc(j}Ll9Z|H2<oZf^csAP*nzvs|K%Qym*kWY3VtkH)%h#gjJlJ0LT_N3cLn<<b*uAIaXQG4cDOA*4N~GY$?c&R!8h5Z2m+O8l;}iNf~InTKu-<OK8brwf2OJyF9dqA%uqp^sxL=!(i*sZ0V(&L!3gj}fqE^Q?dKdT{U_zyphA4C?;1s>fd1$h*7H?pYR}eI1}eIP7@VXfX5y=YRmdQTP+aaCm%}#}_<=?GaL7{j9IXFFe6_L>JHa%~bxt@zUoYBap5%!M{7pRPNBM_(ItzW!S1Gr=&-ps$B4<yapH}v*f_oFa{jN~+2xvJ?tPv=MyJ7>eiryWfuGFo6rdtZ_)m_xpV4fsB0sLf=Aedr2l2kc(8~BZXrTiEAMfRt7-DUisYL23%CghHV$Khw(qsxm^Mgu(1M!zY24nIy8;{OO<(m%_4WZY1C#c+=0=!V7|hf5kucYsS^B$Qz3;GPfogp2sL^82vWyfD~lC4zRd_0A|_=PrkQkNFk|UyKA_(_gUX#?8ElI&3=uU-8<S9vVd~!~YR(i2ca7d0ovd{lBCpq13=w#^J2TG$03aX+piSxu9|97KkTvoNI(?<f?!o14T6<oosqI*=S@TB9o|w+)fwp2WVer5q}4%XGT@iK>WPpY-N1raTq4B9qF+`|Ab~(Q`C?2Q}4weivyjRSfRZgG!_1cj7KMyE&=>ZJ6?k?4cdbu-wW?2jFMjtNq8yx*0==sID4n}(lv2P$V~jQCOud;rUc-bt!z1SNr^}ey$4LcR4S`RJjDNE>xU=tQ7+Ayp!y$EC(W8LP(3Qtuh<UwC3k#O=)mhr4w>N!ZC$(KwW7f=A@C1<5-LbPsO&~wP%kPzs<h$vmcLe12Ke)izq{qAu#FyITZS$Tc#;m|bITl-t0hU+wz#*fCb1KK;QQc5;i!~h>kaBDoj;zM$g_r%;yb`=&rUguB|;0y5BL%PL+N?(Lf<G~WmTH4D)JmUUE~Ajb06~(-iZ{2mgAaA#l*(MFVTUzmc(E<3F(gBk|&sk$A9z|(>IBJ(M%-_@}t|Gm1&iFK^^$Qf|>lfWR2!N@*$&=zL_Bybj7aXjD8UrL^_;CUM1fLet%L7u(|Nr(2r1m;{*Ia@?mZZzeJiJ-QcZB=yLwVm(rMTw@aP=ICxWW9rWXDMjGq-O6{pk+c&X*%g(M(eWc6rkG6Gzt?-h39~;j!a{cr+q-%kmjNKp}D)l*BORNEWNN9i@3Vz6$BtKDdo%664K-XZleSu{4UO|lHOTK%?AZr~EZ)XN_!g|wwrUKKJ>1I^s8eRW-W=9)}S=tHWbMMBW4LRU(dS>$fWhz~x1E8PFS}4{aD6T60C$kE!8q+5@7n>+Js02eEzajBozDA(6p%V5ruotQsHyHHSukdXZ?RX(OSh#OmPC4_>@pXWczJK%>s})b$LWwnrXkZ7o-muU7t++GLUzYgN@k$0o(8W<kYj|_~mgqe+!>Gm9Az}Y+`D0k=eW2fs(a^MLZ><sJqbNW&bGe@WPg2F;Bl2AQX}r{Xk(edl4kzG8)eQPN=_mBdkPp=hm8Cuh@xP^J5%h=sZ<r6lVr^n;;aKxSM@uXg{Q><Ck1Z?>-eRr3H*}O=NY=2{19)`~mKZr>x=YnX%lSC+PR<Am&;E*37W*+}bO%>IeyOvjKZ9-H>tK<k{14n0(zlgfX{-mQF%sVx*)E%z{Kim)+lXuNE7S*V2WQy#(7LtE;cUu&jOn2V{dbtVY_q<l(I&(K*Glcu-Il6M9)Hcbp1(qN(d0pC-e}rEU8%Nxxh;Dm&@a{_Z@CGcd&F(MO5MaXttibjQY;e7qsdY$lS`9eu=)rzo#+DG5r4~WfcL$IXeCP6W>SV)h3-+UZ5f$Q*lyB7`l)|4xkE8PY{96Io5U+VPnzsV2YgW;+8T6^mXJ>nF8GlgX6us?BVLf^OBI9{s(SJ~Mr2z<5U%!S1y?2C0{P`k$u!{wG)$Hs2lKmCFLJ)pQ*~WK#es%~_mbC96%KgMq<u|l1vepHC#He=_n~l@c+Ff0{UtK^3$Z}{J>1#Z8XxbTkg(iUH)e*h75vQ8gt>~1kh;cTAbxI4JZy@U+B<g>H*{}<hvO@T9x5JMX#7NSAK0(DYMhLY6e7}cA~PINdO$tMp}CeJ!a@8O#+gmQKjZmeEuv-yiGM*K1pY2~pinYDt(P@s_(8CfY$o7~(Dch<)Hg*l5}mC7SLRK&3rlrt+0WiRa3(HO?J+{?(dsAaFPOA^Wc+Fn|KB^?XQWBF>6gQc^@9!LW80zsx&_O7{<7~qH`Bhh^owDxKgcXl&bRnv2f+V395*2&Ql$8cK1bB{wUNo4mq5qWet84!OkuAxU8lmb3|p`|zGqaj{3$p;pZG2Kd9Iq&i0{YW4jzb)ml6&6#Akg2JcV13KTG$)cdr=nf7ZpoH?3fN2<WN!j){&B+#BsQ)3E@bL<z%mH_=VT(Z3x#>O=TRxTUk9r=$K)c97~f{)vaG;1cNDN+M6A4wabGieOxeh|jXm+GJg>VhKK-UJVUFk7E)uMVSorsr`Yu!f9@2z(qc>cb69eKJ8K5K%m$z1is%w=Pg|YPk}B3N8p2;CpH7@?;D{L`BHN{^cTOwT!rnGGE^Es@6bAflbk<w)sv4ZRfvp#Dhx(PN!1b%fd6+xC0Ljoj_#+XnMn3ma*S{W(&M-38|vzs-UU_t%T(8}MN}O7mH1+70`P`5v75AvAMbDM*(0ta{wyAWSb{@n+SgtjfyJoGKs20(QN|K}D3zR~0eDPd=o6h%*a6;&#)cn~KTGGC`hi(m7pNJE>SAGX8@e$sD8nU>$`;c7ij9D;F!?{GY0B;eN%)O<Jk!;>DU>KRNRt4sJ=0l7{TXKQPQH<>51YZfmsJAyCBfCw48tAy+Uyf!C;#|7t@w}Qhj~ADLz&1vb2JHNh-)=#&<R3)%U1hTfH$f+&xWobUmX1<zo9KVE`Nl2C_N>*-}l+UV-3__(YChNXaTVfPAxyLY!04(c<clE8*^5Dl1k)n<BMaT5>L51=_7cCzRol*rO-|gR`S`t4?33fJ?{y?+aLXJsc%9hv5%-@alT*dHSR?~hMhzwFj?Mx_IAM_KME>UED+-|m)eJb`0r0T68wd&@Lv~Jihr`T3jcG;_(X}r-*|g^?v)NK9<F|cS;=H38XD*v3-Cs%V;`|V3J3axTJjCa*uv46Jaw+IKFs>3ps(ZKl7ecp`z5`~P!buII}G$AKh!NWcM8QDGNdDsEutp3kc9As=3e+g%^a+1f&<N@C#YxZRIYX5^|8O}{mim3-cr=S)~HQ7>}^so$ugIog_bf;i$@CiiVEp-RTq#`<abogK1;I#K5(eePoHOyg`4PP8BK_+#P6aXu0yO1bi!P!$M$@l(D$}NbTi>;#-EO>0B_eodic-cFW@pRH(J1rE-Zv=5)XVi84psENJ?$t*E4qc()3R>72I0X0>s<FX@`XEWIDbwaidU<Q$=2j$XUZqe!uM;e@gxrxq_G?tO}))UgK6(BJd}~7N|{Ap<etilg)A=yhnbiTt*%<cQvhq&G<ig1AWE(A1F+@=*?n{k{X~Na}#`3Jn1aJ)uDK4g(W?vQs#L2XLuzy*S`^88CMs3LT_ffvU5Sd`7(tB`07>gaK(LL2bk3{&eMaL8ruVI;JK)<BU_+;oT`WmbcoHgmpV`SpIVrl>R`W4%J$HMQcHb$D%KVD<>t`AcixZMnWiGcWcRh=dHg-YA%BqD=(>~HG(HaanV&*=!3ES%c~7be^)KEarV{X4V{W@^H-r#v)FxeBIOMCuYjvI|SF#eslT(IICPrNoP1JwT=h<5pEXFPwaPxijP*t8a&iWTL+8+UTY`m)yJ2q(?IG>f_&EyO2E8aBd06a-~Y%lr_(T{p%dPd|s+m<Y2?|J8@G<0hM|46ufe_TvVhCeD+$3L=5;g)DJSv&V9tYCKt{?I4y5nn62j2EqTR7GtS8dDES{saDmrM@2QC3=YNaj1Xzo#|UaGio$ELsY|!^#;R{lxDs@^iDXPIPA~I$61#Ezv2LORcWO+KrcaZDVXR{0`pY@v5Zw=(%8%a-7Dn;rr1A$d8At#e3;Gwz&DJv1m_X;%puc$;|XKU;%=4(;=stT&`$Q4ccb%mQ3bjVy@&Y<<<k9aYXH8zU~`k--P5%r1C?Aa#jOde**AI`=}ezg*TSbO%z;r%MJ$o}%9nfZm7W9m)~atDs?0YgZhQBI(oCO<kD0G9jl+p$)%|nG!HQbM8t(>ry0BQ+RT!PT5ya2&NN;^>u@d27dI$T2)Y;9kZ<>Cp1%`ZQhVan#&A(Ci)364w>g{NR5`WL5n8}{7PbeG7UsM7{*;ym@hi@BGNB>;EzxX>mJno%A&Fob4O10%rl`h+sg7YvyYoZne-yn7Q7Q`%JdR~{ZB_1EK8&4=Y6ig{gCQEhq990=5;WNCH`@s8F<4DU6eo`<(XPKT0A5%Vs))80CBaw;7c9>GMU}_nh$Q$w{&6~F-RRVamy7PRvB1+1}Gxwz<rmXybsQ*;`!hLn)u&c<c)c#DYHV&GkYR{Bdrpjsnz7AF|;OfP;2Nl=6@O{K$jgW)&{aHEL-7t(!O!T9ZG_lMRrV4&oI+7Lz^;88_A7X>{sDA^N46rhp+)8Sr%pwL0Hpc`0rAy84W0dGtvW%HPG$?xu@~@d+&zC`qf`w8%b%(-|?TO8hdtyA>NHLh{RWhl>f%jzI3bWuWQ@yedAbt+;hsk!td$AsQfl`M4NTJFn>c<kzgfo5<x+AG7F(_XRJ=NFMS9adbnFQu5wo|!?>S9W^gMMGQGPYU4h~iVea^rTs%&W1L7qs&ob!BQc!m-RVMOwi}a9`di8`*X+X8`BzlPXbIeh*9qUvq~{m*KB`mOCIm^1VXNkmH2u*o?CFK%bpVXD}-@4u7_^DWoKB#wU9JE!OjokSAWb?tL1mtiyIS97J1cZimn1{0Yu~RsU4vov)%-2re*|li%~N7^jJNASKwImm~9w=lGgIv}+ZA*srqaaw~)QITKyO8sR>~EJ_VMVK!z1WeC5=pS7IO9>a@m3A!5k-Cn=DC%c(ynEeyPtBLw6Xdfnx$_hP?ko?T}-qaBMn0K4{3c$v<TuYd7+<kPr(ZJO-e=U{+`~bQTrF)(kMK^*gBXx~Wlh&GN3i9v?el;B{n9@q%_dX17OF47^Z{_~hBMz}icqSW=5(4|l7SxFBS)mgy6MoinI<TLgSrX5utEym2jaqsN=gL_O_;3|p&G{bB5wb&_>G{;c*!Ng%HbYn(Hv7$js`x>{b7rhV&$QF_<DK~xfxj!;w?jAC(~L#T8!bb`N^z~F{(-J8k-x$O;BM+T*r+XH{}N;ImBOW@O&}hQ(Jh1t#I8;^%`$If>AaUn9RY@~33Zt!eEZV7o@GWkJ0*BYGl^PNd<XEoukB0mOygB{Ea4)2!PANNq&~(zR36n1Uo5t?ofXb7>i}Qc(_3n(t)Okc`v=d4Z&K}~rb*{b3cQDGtu&FnAE_Qn$r-F^C3728r7IB^-o9i+_+r90P=6g@GRQ3H1)nATDNV<YXGh3ZzP|d_NJM|b^EB~3R)qATM+?jFG|!Uae?UCZs7k26^bhD5%U0?`$evUx<s%wu1P<%<*5L^Qy-NNuJ2}`rN0#wPJ{2s_U9C*mg%U_D;)==2e~JCX2WU!K%fj}g;Cfe)rW2gvNQK+zs#@MEz5+iCOb7i9)8g4x$dvG1rjLA(bdlP@jWhpCUZYkiXS$NhCMo45N_u|yY{>_}SCkOzxD@|E6OG>wzC*5+Ml;HMUxfq`r{{{jeT94syqRkvEn>t9E3BUafG-VnR&OTy(u0ID;a6y_qD{n$AJjL;&ZD$Y>P%Lj&?jmJK$n1zIIiq2xbF|R%#7M>ZP5|xBaRieq@3bQ@Smn%<ak{u{Y}azLzRG4H5VzcZ-~kiEkS*8R<kdCDC^K?^5=Xiq<hSD(^h7J4wh;%eN?BM1A~3-{amg18)9C@Rc8Xgd%X>wP>u#e>X#k}jo>?2k2(uzO{l(aJvT<UYft8D!#4dRq>i_RscFeH5KlsEd#{&t2@eckK$TmTP=h__eFZ;Yg6eGKbbd$n7XH!m#wrD(8N+M=pr4Y4{Lmky8trI#Cpei=F^}nNyd?M&ErFjKcgYVx2Xluo75JZajGQhH0X=jXgc<rNCX@fN?a~_Ysu;idi53z10eR<nP+PW^7^Ye4x#PWwOQ{WG{|Dl^j6F_x#Z<`z+bA{^kQYU>&@tE-(3A5MewCKvyX()zJDMsoGU;$W*sqvt{>F5DU00rxqSRR`Y^{g<4JzBL@H|f9X6NDhZpEIG7lGmWg%LjH0(jqt+DB+dLGF#URH}dl2E=3rS0J#d3x3m%gWj)>Xehy{y#}w<S<0^#)dP4qPqz-}Od@idO=Z@RLkllj`Xp{PJ~ylY^Ea-g`EiAQDRP>)Yp55r<&}W_5^TqbGwcP;K2Mr(oM}}!7`7^VV2Ei*U}SKjZ5Mc@c+5=o$~_K=IluijA`N;uVM#1<Mlx!di{kc$M(Scfd)jm&5z)!FP_NUUGFOGx<eo@Rc>(aVS)kGkYp^+TfRKm<!sV20px<P42Cdl%FDh%HxF>$650d-MS}{{7bo>JG%EeX|FUtoD70W9|>zgXuHd;0WlcEWs)4U7x^ZrY=bcN}$d@<Z0azj=L#OIrEoJjzc_-%JFw@3J2b{Pq&81oqwn$F{Ett|yJ4W%ZlmBKYcS?L_mkMIHR6*_O|jBgDM4KDOO%b!MdXEsQ=Nu&A2Qi1DT(B?&95!LY{GFsU7cz)~kucQ~oD$@MGT<l!V#_W)I%=;p=k}dMAlNR|t^DK1F_1Zau9$(Q_T9J;)7U{0i0sLUFH|`E5(B-lUq5haDm}c_8al&NV5@EAD1zk#bnTfF6_WS(*;F<)($a=AQP)6v<yZJwTqu7nomk{E=D#nzxic7)W%sD<0K5TB91Ni^!gYMZ0;}NIO+IK^BBr2Efh`P|}h-5Sv5>#}-XUGBFbv-WH?R+bJQj7ufmsZ=mr3_@PSS9{^cyvy?gelY@{apW8@&fwKI759EnjSk7Ch#YLW71OPap<?7u%@_>4ie`>*TYk&cO~(e5FG(-(qmQ)+Skeldoq{(Zgvkh({#={57aM%(X|nUSxXgB%b||MzU&+d%!i1s15;Q>Ne=H{+*0}nz?7A9w`TCNo&K1ZUpyvFGNuKa8(qe};wFVV^wzgY8pZC%?qfHUr}Rni4m!j&)kNt<sYPIaOZ5GyPVho>6yH#D2<76}kudn!PzF)SvxnlKd(e8up<1S0ZpdFAiA{uKvOl0R__OIpjT(I|Vlr`|ILRCcri-1+Yf325UeypOq-FY%NNvs5vemN7>fiHqS94{&naoSSPjST5f~iDHdLw_vVe*cn_ZOXJPFmlnH>gi}lY)_gBcT3zsUE`kjdKDEOpNgfc{oPL{LS=3pNWM`FZi%>C75G@;6aMvpZh)89l&|M>XV7t>Spdg#rEN8#=Mdm#(gd!Eca!(_lnD1kWFH@LT2QY;}ZAUaS!D83<0H1^V-nhh+b+X$&$Rn68^SP#JSQF36LzF%7UxJ94!D_7J8ks3;0*pd1si~ignp7WK-%meLrDc@R325K@r2!PZF)6w#EQ_&|5-JCTfRzt9k)_HVeLOe#BKIyAT)5>vWNVRXPotZ$XjI$XFkp{~=)H4(q(gO;0P~yHXAKC5!W_)ZKrHPDQP*`pEK}!hqZVR=}7^%8SHDt(B?@*HX<^<q}<%-&Ys`UuV*;0~7Z;Aho44OgCaeP94mo>z)y0R=6rjAy+mOf+o;=xtnDVsR;!#phw*D?KZwoTEa)A8*o3Qg<Q$ML3^7UAa9ViTy@WDZ6&-JJ(u6_ooGqVxexFg>dnL(idC3;;%#0XnU?rdD!~^RYZ?mCcg*+FADGg$&U=Xw4YLi0^G^YO$*;tSVP*Z&=Q1DtZtoM>9ngop+c*@dX0MG@)!ZgYxHJ8cZ-mVX66#KXuegbHHbqs3iJxd==%-<4e5&p-degMa@h>vSHD7rgW|;%JSokRB!6qln19-r|$U}baO7PE&))fZu&KzfGYW~bnHOC+7s@yoojs!tdRrOdg%IX&e7X9|4PGFm}*GuOKW7vb_UxG2gOkWQSmu`k2_d7a8hQb*BlMZqnj799Or1R;&=VL6Rk|`_mZ^o30FZe3*uaTix4O2Qlp>z?u#4%nw!q6G5O^u*$Apa#y1o<fF>%gZ8COVB@8>(oo8h1SA5AP&+pr*U8Gwn@T?(OVcZs?CrrRSP@r40k~C?0w8BPU|#@DA!NdOJ~_*Mff{*Nac_I{GwGA5-dIL&xdw!|jtV;M?t|fdAoaV28F(fi_eZr!oi9JFUwix}dH2YY63kkVn-s6WU;e@|CWx_HsBYxj8rwyPyL^47?Vv5R41g!}}IzoAzo?5a+zL-1YdwZj-o?-AljbZ}Ioc`^u~!-e!5XF)tE2FlVKz-WB0U&T!$Fb1cUrt&!!_Ug)#osM|zLH`dbCDE}@q7(jnFRDtite8Ddpr~B6u@ui<lBZZ?}T`^beQ8L$t;XmZ>*luDC_`8^%T@$Q-2lXzhgU}Dk6i@onh5ZTNV3Q`6stq4>So|f<EHO&oF9`)of;Thkmkk2HPuG`+Sh$mWtEh;;j;p!ji_`eS{2|<-jpxqW-x=oUINV8zv_G<;4B&xm#@CP1NXOaM(P8CXjmDU6NFN<U+RM1I_SAaSXmYP?u5%wf(J&`6Q8oY&lojwp)GXjA+%7eU3}OeABwF(Fwwi8Yy%W9ZwxkQ#0eZJr<jSD(;EtjMFb{A71RKl6lSzZ5Q$PbNE6hj6vPx5RR`6GqHs$xyb%67AN8u*;3!F*M1Mz=F&~MxWTcT5-kr|V?>xzldizG+&3bZCF1&h4L0ugjET_)=2%!+M6dpYPAb6&*zf(f33?9bU$PLU{us}L8-Lzac!8Khh_TF7H!?QQ+t*cRAFFr6zVd#bKc=r-xZUywa<57HUz??;{uzY(r^3k<cCUbH&&$@$qf9+rjb$-aU5bVKnoa#O)W*JPv~*91S8oxm*e9-@Xhp1DJTE%t-RUf-BB8RkZw3U^{w0laah#7aGJ9ZSC!TEqBFQ0jAPsQwXFqbv{EK`B*Vp>6ad*Dx^SDHxuf`#+E`(uoR=WO1?Ssc`}Ul>6ezRKWEPI-}j=Ya=#yRw-sR4g4p4(^Wk(P05o%ybT9hLN3K>;JzJWuI^2g86vB3TBo9p<5z4`<U@p(dPcj)aGx1sS(<YR=)YRs4=IZ(he*9Q+=%L4R021`y7JSF4HHZ7v8o&T96Uk43p2wjqHApVV1I9_63n0ANBS1{DE>HgvM5a4H>|NZVTY|VJ-BQTTI^r$H*@n1Z$jls3UGhxtE!t1@XZY-VLj0bZJ6{z<nS}*<N9C77G`|xqvQqNDP@cN`Fc@M%8vfVw~R~3!S^y#R0{)x(N_td%9J@Z_$R@q=q)kET}osAFrue;)?(poJ;DBt<0rHAxcQ<iL<fc=H)HNI)%CCV!?@KI^xsvC)6P{@gm<Gpox^Lko&tEXa*3_L&!q9|@ctGA^OPipswGyYX5t=gqUE^0jrv1ikfH}9z%RwF=?jsV?B>L7@gYf?ji!a<9n+NJ?ipA4!I1@_Mgq$8c0Bd=bVL|Ra3wSiL`(k%@J~=z-S|OmE$fe_(JLfF>@leosIc|~&Uh0wa#?lws&XAv8`<g6i>^2Z@XvqfTVW@77dF(lPU5HoITL`l{{~qR%LG%r)~VYPJH6NGrMww#?~PM526!eGTZSIs6~vE%G<`?OP{83yj8Z)e>g#<fBsn(QVHmP+wD0lFqWa{<|K>NCDcA@)D#(Kbp5^VIaMJ$|dW?8twBd({GTBSi;&=I4v3f`yoms|!c?jdsTc$c<Z}J+m&NGW^oBI|0+rPz}6Zqsx7Eilw;|5uEuDfKwh6~G*u7G^^*sn87LX@w;U&5wG#-?5f$r0SN6C;o#T=$e!?gMCVB!{db^O`;BabW&oJdca<NS5>!KEkdw9!cEkyNu2h5BQegN4Qx|hsWX@gM7vv?#t#cMdyIuW+htz`Onr;bnrK&4x}NW2R#KJ3->Zz#-Az1t6IYG`g;Dlyd94Xo=U$3>XCu=m1v^+Z)OP@XKqgqh}DH042|3fE%j{%$SgzH#93^|5((y8MjK}a1LjHc24Sylh~yT(P~&J*>ax)P(Dcw9&tO#}COb*(+G>d5>Pqj?<;1?+u^>Or_eF^j_z-a-f@R(for^mf4SKYsT)M*)VEuA>5LwQ1>|wDok}8hRJq-E<x<e4LNGQU#vj?!Sz{Ra%5&dSenkbar^;a*m`)34l)l=d9fg{K|+ih@PHhD**t=QGhK{@k+)v$Vb@z5OIuaqpy75JM_!E>7L<xGHE6TDEL+V9*B&i`I-jB1b1n<kgmMHswWVkM{{xQXqlTdC)CEpz{ICNWywA83*MP$<K;0nEF5=lzcm=?3<4sfMW+)hTxzDY!Gz+em4G3T5M>g-&P^jR}HknQ@sy4$kLp_%H7UILo-q<OY*@tO+hqA9mp{W4Ge#kdJLk^fT16Ikh-}JB1I3sR-&j1JOkP4?D%&Dbj0sk|<BirV2sy;EaRuyP)bD<C#Oh4S3j0*Q<=i*?vFJuld&exuQsrW<R5OLPf<dz&A+2CX5MMFWpi!G;DS(BuARl^esev!C}Ckv=ZV?E10X{ecW?XhMCQ-5@}g%G%>c}^kx386O6J|zsCP(%;oAZKkbje`FSDy2USPU2cJYPO7Do`#KzP>&tqX*aDnw=@SUTQ_XT|<@RDDtkHhr&_rd)g5ct8obyb%RWlXEMIx;EwLZn&{?4M9WXlIE)qHmq=T$&S}mV3B-X;K@2&ufsELYvTEmT_<jv(wbVeyyTenh|;&dM^k<dhxBaNhHsXmfFJ>^U$OTK)-I|QB&=W59yucb@zqf?v%nXPW^4tP_OWIyr*ngu!}DXEj8BWcAJ-5I{`j$E_WzA-1t(&*b-wF_Fwk@*gn3k5lmW>*4N$CItBY%_r)`XsgJY+{@YQYo*KknqQ*#%c{~3P$cPTvPrf6zi)^LYhjoP;$qV3Dsrh_NXaWA&el7bJsF$mtX2WfyhwgDkkBVExL-8kqJymB7HA2~iv1FX4TJc>LExYge<Qrn%pehIX@eQn(tXM^g6pO-bh$clVOt1Z?BO`Qk-6y2$&P~d5x&x_?VU7MZ^+-Mxtp5(?m=4wsl0wFsbZlsdtX=d7o^IG?>VtG3FQnImcEdNEV|+)T5y5zQ8<1aWVg`6=+E}uk@ejiW=u8npP1UBAHaCSG!^BUX2@C@-1nk|vZezvkRtezef*cszL+qf3VVCew`O?&c^4<iAPp9_cH9}WCUvw@*AFqwA?jB0?b8ZKIh5~Ly#%>m<%Azxn8rcZ=jU?o9Mh(+qeG0oOaSXmQtsUqbeU5}9KILL?-$SXzR8BzQKW!Lo{wlsq=?c`*)27kl(*PXU<lN8CN9xg5@i9L;Gi2Wg&QA>Vj60_FtA_^)frfrHCYN4<s=ckLw>nHTyC{K#e;MvzdUm!&UFHY)su6eC_Z=sthCC+?#y=*g#8`HRvjyG7_ZDBQoWe)Z-r6njf6N%m!MIjneddD66(h(PLT(-@BFcbuymr2lmEL1C^N1K9J3iZ;GLic(WXW+NK6MbN*Y>F^NFL27I2la+lnc5<#Axwf2(RXJ@M>W`7=zYAQIhtr`y}!*i04_se3f9}E<Qe}4L!qpqg6v4bGJqAIj5k@Aw<^;d!Krd9q8>3CcD4q+XqFP0Qmg7%7^?bb&4i0)Y!Bp<5$UQk`Y=<Ibp5Pm$oX}>VEj==+Ek_m97t!#1eoHUtw4aR}fFRXCVs8hu<lhpxf+>P)e*pL5gviavPW<*HO0tOTdzsx3!)D{TD5vhS*zf0N#k+g^nU?$4)T!ROcIK(z8`T@5uD+$SGf1dKTn^hf#&fu^_*n4a_Z5xq@OdlOuCYP?Og$633m_`jHBOn9%pKS<G1fbG(ZwKCT8kJ|Q2R&prG+x}_plTEn)b788w<KZJ37C+z}=^A0*fwTrSihqHMiZ(P0nZ`pQGUnik!EWZR2|6zVb)eDS_KkU~TW@WlPe;`@h$y~h<?`n##GA`uLYG*n}0Y6V;ZofUh?5R*3F-n-LxCl4pi5;X2>9)86EeBtWQoxy9W2pn7h@Mi|03MqJWoHZ)x5M|L#>6TyHNo%sKpe{44kipIP|7m9^dA?4^dp{1W7U^jH9)+*Oson0FFnCrIa*f!uNk$aXNLL2=wIvtp?7$t@4fWKqfxIfJS85<{KqjA@Hw>bFkFtG2+t2VF`X2fOoY$)v{9|Uns;&NiSMj%Ro~y=jJd~>mH)6$1;1a&7D!oWt&j}bAG{PgpRzyl51JTKXADGkN-F0aFi++e`jE(_Q>j+Y{h+?s&L7~v>Gk0s^gODYcXQs*P<=4{u4%~5xtUJcd1;vh=|AThuG#Ian(`YDY{_c~H^;JAds%<_o762)D^*9f5C`y<_Etm##X+0bJHpyn`I@QEcFaiz_2YfS1->5j&=?!699kE6Q52;Xs{an4;2T@>O&>K4Y-_z8@h8StT%YjzG{6sJ*TB>H7i=jNie3v%vFx?mGBN)*{m<avG=iAojs~0gy8s8`E_QF`<(Nm{zQ-EQMr)eu5iX0t%wj`xTH%RwgYswo>(09Z>Ggo`VvX_WtmT2~mFCB^0{CYIpBL_AOc864ea%p4xV(g~NNb{y*c~3^9Z^sZbs@jpb8=6pcZRAJ4+rtNiZV6>N<R$egg%5Pnr@~fPy(K8*-fo-#~T|#TO1GA#;!8vIl`1zOT1_R{wqV><gT(@BpV-@*`8Ti%=;^Z&_GVqB!sah>gm`h9>N-v-QchkjhP7icq=rs0=K{fb{?COahB*+a1pjTC$hTSiT=6akTcy1LtO(#A%a23VVMV<{|2lT!YDYLm}#n*6v$MpTmCq02Nmystm!D#ws``;!=lO66$NBwy-oRheh9x-v(J?l`XTg_E*P#A?O_&sqCyvv^enMWaqVLndZ&GnY85BaK4)csKZm4dVv~h#nl_OeV8>QugWOs25q?ap(>?LBX;Y{?XKnaA)}EX$O-y?Y_P4LU4b@)QE#`oEIO~<Q<0pj9!zU~~d`+M(M7*XEsnXSy_tbABC@G-gKtAeS)(vznyhbN$XzBs+M|M9d1xmM!@PCC91Cxr1KzB<$xB!XLMZi3k2>6q4-Xicdm6!f4_+Pqja9pm!v6Q_ZLYPwcHGUG>XuNN@DVqt^BUdd~seGUw->Bm<dU7A2&g?AonDKkA5&jP6m=pLvV+TmJyc6j{)dBlkTP>~=^2_xZ;F(L{`w&%_O+rfet<)MfC*0ylYzx`KgdmNf`R)p_Yv9qez~5sIGO5L*!TGt490|a|6=c`Y^k}v;Jhvx4NZ$<K1b2322Zt9I;5!X}@b803_)m2|MMI$P_qW9wTf`Rg=g3_1Khg?$UgS?ONwcoz4fsx6Q}t!IhPtU%2RiE41aGIMfPB#h-3vux8WF9i#nNBof!r-<vA%U$F*3+-7GITiP5VRWRg&*tjMOoAE7}a=TWuvRLHuETYt!EqGDH7buQ2u41`^O7t)B&rGetXC^OZ4)^N^;5wrB~!s|;;djr6V;UJ`vX3!-zA>PH~JZyXd}sPF1VCcm}4*5<%3h+9}wNL$K){U!JcY{VF3uaQ`W4)r8ZfqBqF-^lQ2nvC@KT*XJ>)u2V#V!cm#lhz#M>yNCT`Xy8iL2v?7N|Y%(mIEKXr4wbu8UBHMeM+{sDR$d<(pSf4lr07N?_3Y)i^!cItTAnKf5D$-m(g)9B-jO7s`<(d$n&{f0SLDl2bN6bd5075KYs*H!w(&tRL{4;QjGgcCI^$bh7cNg#`h-nsD70_M29+>ds^zNiiBb;;2U?#o5LINX1aM|J#QX-q~I2|UNhU~7P>fRFipLG3s#1rp9`e8g8Tx$I}wxJtEd})jYiZZkw($!p|3d)U?1~u;5PZ%(A+cxFmh8_5q*Uh=@u^^o6;2A_uAU;OcoPwwCYsCMzTTi1<SnPFnUh32Jq1zDQ%0m0#@#@u&sD{G(M*(;1eFA2Q@iDJ+hsU6rBU}*#k|sv>RAzV4{0hP;js2Um9%QEPg7#ph8j68Sp$B)t<1!fC^KQ+1%g$tMP3^ht*g3c*~#v=jf`#oH)PkO4hTx@r=(zR&aNBTZ+587K&@>x@R|@@ytYa7k4RcKcKjKDNra{XmN^tFW>)p@+33&z3;u}o_h{7U+z-b4_}VX0&Mh#P`hwt!Xj{f6SyVTKLwAZ^xp`*&0U@NGSCV_%>@N|oq;;8d58Z`HPpA4D?}Ou4yDuv{23PWn1=f+iF(2gaiXzFDMZe-jkL@MI<`58CGi@%#oNg92=pYH(Bhmu0I%x<t;aSAqk#T3xN%Fb<V?nH0471SKhf(0t~+5*cUuhpl=_{yT>L!p3b^lT3wN<`_IzP_Fe_M0rp3h|ci~Y`13`%mmp8eGC$7dC+ov(N%Z{c0k(&kPgE#0wU_bMckfQ1@{l?x&Iu_VVR1&|N2P2$WQV$fLv#|a&^rujWe94Oh_r($ntr|l7M$Oc14wjjtZQ=BE;cU2>yo0TUg_J4Di_2kbJmqqwiS=U60RGSBNGJzWB^h>s>UObZPVrk}4X4O$DAYJd(v*E9+|HAdunN9qyzQ|irGw`=-_s9kS@xIvwbW4hlO&T{6H61eftc_h%guFkn+!eJqp*UglVA&-RV@Dh{iC3_htS{L#jr)EHLGk7tb212<UG73XSsiuYm4`Uvrm2i^7)>mscbhv{wZN(dUrxA|MAiR>I8j*_`^W&(JCCnV5p1X&(vSVRJb9kpl0&D%vo_2y6^h2howX0UVJH}2!19{mK?$K$Yp6MHPm@igp%{{r$kKhbJZlOP2gtic-8m)rchcuzEpZ(nQV>L|B}!y+#EZZKH2d!^{eMyDJVd^&Q#9*hvA#pO)(ebtAP8RS>zoRx5a?ro8eaENwFm|!<4EXrjNioCaD-bvlX31ZlWW+?ep4z{vCHk1rH(}P*Ly&H<CrUBdwpA)qz=lt@@Z8<(ib8r}7|`#1VT+`Vw0kkRN7?TH`dXR&XhQN>4Jb7(7sAXr(Wp8rs?zzh(FG#>F(j)MOjFMmk^{4Eos%1=ARW?WMXY$r4WWE^%O5*Ft<dk;I(0oHp#zeqz+<0fL1Ta!7Lp;6Ji)zc_$;WvcP~4_8`CidUx7JRQJ;rTj8sS^nReug2!wf6{WKJ9#3%Gw82prZUuM<F9mx8e3tI8%11^ZTd!*o(av2QR2h=!DttCRE$)93!cfBsb+wBU{C2J@)UQD36kA0gj^ZFTdqSyn2zAT5DTbCT?lLBs!JbXYavi>vt$sT5#zDl@HpB_1|S|wV<wbz!Etw%{yYphFZth9ywUV4&p=M%zj<c(BFl#ZJg^ykmgvi0k=#PGFM~LzSSUP4*O?-y`owB{M+$|ddArlIxaEeSVQuMK@O~9|9n&#>7&!!a<u5}Q6&#4&n`$z*6r4^K`g6&C-3@OE^H50gq{v63u2+7?qw2Vn{*hD(|En}7FgfowT9<py&-Cv0Ok#URHA|kNFGM>~iQXCJCMmgqACe}V^8BjnAYI~{ggoS?*c@~*=HW&GkHi&HrW>iuqc6kV@Qcm{*7o+tAf9jYKT$Tiv3!bc2Qa+K_~F6V(0i({Ww3!IkE$(3C@POO@&<IY)LeB8#Ph$t3f~`*$2A+-mZXpSEx#_Qqy=_);7?z^c);Tkn)rRH|LIGGR@M{FbHE=bf+-15OfH)dFi7k8VEps)oAG->gP2<CI*2jxCjTaTCc9lc5@$5`h<pnAk$)6}q+3{I{65#OR=597p+~qQY?7Wy(PHa_so8DuNxEyCPEz14gNouwpq}iWa^G^Ed#>qM5webyHz}CFQA5+T`<ha2mQdeu*Ra<&r*vE5;FNEM9yTv{UtVU4X(+%zGu(}mM|+mV-V=KhFR9Mv>Dba>H&3kFu2K5haOs{Ri_LZi)aOIk{#cc(o#f-a!WI9I%7#HBx*jr_Gjtj(uHc)qhS_CYjKf~NJhc2$ET~Vk?Fp~<C|((8RxDel6h&IrA&-&X(o<hA3{LezcH=eY0s9txB?YB)1Mv`(ibI)LHZjw**F6$8$6SQmR8#sH225FqdgXfzvy@kujlAD;iA~S#Uj7{qvGP;dz2+WFW#}#MiH#w*V%zoa2?Z8y=k2NN5BBcfYrZ}FMw3tqfqWS4Obm>wMCi8uzVgY`VAKV&JKHCO>Z@%-<S`Lj^xflY5u?p#4Ns)*MP(qL3=w?hF0>~wl)FfoO-mz(gqmppy&IupR|{9c491!L8rg%n_(|AB+xLBzyZk)I0R3R;r$C2Lk@3$sC76wj5Ga;~^PtBuZ#>n!Qa|2snf?>%SNh$r<c5A}fb%W@`ZVLPWFfiqDP@<aU=yyJ*xjtu-%wt)?>83WgONX~vQt8UA9xZO?>~hfq&NySiROpJozkB$K`|Uy!3P+3vC>hA40iWpez3iydL~!_zi3Hi3^AGrsBaiw28MCFqP70(*i2F;4#V4hoo(&?pHyRv1h$zkPrFfm8O$qB(4@SGcun_^%*o!;h509vt5Ww$YHql$5<41C!FRQ3G5u2~7jF;y^Qyr-cU4IM%qpFwSrREFxI0EHrtV>r;n`4$aj2=Ws*giWccL5d`nb<*@8s|PXdWyk&=KE3k<=^V8P>iyj{<C7c}K7?Zoc`O`X=)an}feLbrw@CzbL<f&#yx8&@Mw`(~!`rs$A>z@^Jb_zHay?S;2M^^PEHJb@0>VrMeFE8P~JYr{MVq+%l|WQhAMbrZiI$q5`}Hxs4Q27j<5XQ}a#z%GeNnPWJN57aYpZ0N=J^)A?8^-O^rq8*F0Xi}Nxb6x8y6B^LngmJ+)MxM{5A7X+qp%`-Qa&jkJEL*x(bUr00LJyGC&6WkTiHgFL+VQ6WoFkY8}?z#FY`ib5Gj`UqXci5YQ^YW*gHBrJP;V-&Boh|>JSQKF4KP^+qOeD*>Ao(zIUjNy5m2tth!v)G7pdTMqT0wf~Q9cP7Ma|BRj(W@Y=K4{8dK<-DWhYi>=u!9>-)ydg+XGgq<^%kvul5&y1-#6FvJ*p$8pzT)HAI>Bwt1967E$M3{y*qvXg+q1n`qurp#k-O3jed7Mx&%AQs2-JtW;4bEN2ecyTFJ#9eS8l1XPp*hD@jjlV=v<zw0@;j6eEcW0R1N)K<+@q@?gF^B0uHW65Lbr}(kt$at6Yu5+Gyeez3qxAJFzhx}{6<hja!bff|71NiC|&L&py|41#FaeP?yx%f9YKfc-?OKY{-Kyh&)=#TEIqR7AfZ9yluTxNwP`3Iboy#$L!XKGV<G^R>@P`Mrbf!d|s5O^PX5Abz&x<?pSK@i&~Wv(@Wnj0A@wXzQ{y&~Beg)}(fCVb9SSHDK<gjTZW<7<H4m)31Yei5emhoIdEB@vhXn}30>HaVW^Wmtl@S6{%2+3v}+bP4#KswatSKs?a86EI-38*0JX)<y8e$f0m|zAZH;Xrb3L?PK~Hce|r`;DKZOi&~?c3+6|Oo-}Eht*Nk%+?3W*co7v2G!icI0oNJd*T8UxhaO@t#44#B>JVwQp9A$UD(Q9q_?CoBuI6digpLW7;ntv2YfNrb4X0%7CjzlA2J@W~Vs7<n)o4&3=Hdh4v)~sTHXo(_fMBrixlrjb-Qj@UtGwQ^l%5t7a941@c&73DDik1}-=ynNsCTmejM&;a$?uI>%69b7$O+*jgTWnQPZEst9rK%b1A7(xEAkhBk3BJNF;5d_z$Xm3_*CB!#W-#WzTS$!CxPdSqI@{Nk%2wS=q|!d{;I7Mysw|I$%dCuFDhH!5;{+u$<vS)TW$WF_mZcvT;=^s5<Ri{D&0-#UfLpOO9s@dT;ou{I9n?8*9-n3{ux=L>h7H$l8wjR_x#b`W@0Vlzu<oH36C=m+3th$a+Fqx8Z|)31$}TuU~b%de=$~1>S*aiyp&k`WWI_P^!<(TjMDtT_7L=g*VsnFEd6Kcj&Y;up)@#qvpk(|E4AlU%*XQlWQ+bIPWm>|6E&Q$I(ZA2Zwk;as1L&+gzT*O#qE#2?8(PUfY)s>zdiLl<xhKGx}KpPGL@ao%+KBf;`tlgo?FVlCss**Nlj#weKfbDmqKspY;^^7RNc-oCuS5fk5B@CMk2Ki(Axn%7jQJc)KnJQ$3L@3<^8QaZR_xr(q`Z9aD37-|5|Sk-57W%e<r<g&OPvZ)XG4p*u=u=<SZ(YYFIFjXv5MWEu#U5<zmM=p@eZ%Q1-*(lk^7#)u8^#R-FvL#T#HFcndp@&&t1VwXxY%ho!aJmaff37NAeA(*S2UV>t9J3gABx>9MCxtKhv@w$v{8+A<}Ppn4L(3*7Xpr-%8Nt{&KyyA2(}6!a}=LEacJUuc1ZBvwg~lXx>VmP)fdwp@^J%5Ora=&O2OvjnRJ5aMLwE3&}<Oli>qzFA}gtTWrp-PhDRy#iMh40b+?=%nANKH+H_9P6x|zb@gdGl|YX>yRGhP!Rujgu9gt@hy;SdXxT49GenTJs4^VQ;ZJl7CPm+A9cWUlkOl4)>+e*S44t(sRe(>R6)bRtGtLG61OHS3wP4BB|X$m)o#N-l{Jo@-p=kgcOJ7qcc20T@vuqN+}@vIkcR%$z)#Y-$l6p3SW$7(J`ZJ+pQwA1J?TuWJMbr%BTBKe0bX$m_=aESDSs*6K7BCg-#yY_`YP&2{#y1`_0!~IIO?6L83~b8Q?YI0An?8lyl1G6jFWcYr_)dBKP%jEZ=vRvU-;3;f9}pP|8Qft>nXgpfF6ST;y5sW$@esp_URVb7wPNE4RtdkQi%8T#L!PJGh%TWbh%Xh%83abwV3H_b-cDOIPY^9YuZqcLY#oMNIQj`ic6NC!WC9jk_@-(+w8?`%Y<R@LVTsrU7B367u-i1Qyv=DFzSeZ<+ou0`>p7)(F>KP%p<v&+Hep1VQ4jUh!y<9yxHNA5%<97<MH3z-Gp7HY<gy3i&PkqPdfB{u`*Q_dw^tBw|%FX>-q)QPPVSJIbI3g@Bh$DuxJ`VRR|vfPssPBjCqUmw&d{jNx5pa>fU-Ma1#M?#xjq!qf-9>{X#u-XE0K`f!Z6H5V~hNT;9t1T9_EJIVL-!@!p_!?<wr_s93uu!>TF)cv1Fgw6_c}YjPwxC_O`NRkjpP7Msew^Utw9cjuy0@uTeux*y+N6SACDoCEpih$B%l>Xy)xP0y^?0|OPUWXjn!&`w$bwH8iAo^dRsM>uY}((!V0&-`7WJ~_iBNdFPdrSX=DwGK#wV;=>B{7~Uo2yCeb+jx2+ci?RJ7QRurHlVFs1mdlg_@`;8Xbslqe)gy8J<5(%ezK#rgC!bI6Z=P8@(n0|iykG{vqAT%;=Z8%JmBW!_KuKvi)bQQsMLb#;x}foWX30YhY2H!r&RP)buetzUs0z9{wk>r@cHGwUdknf*<x4tw6#k3ko(ZD_8s$W1=<>0Q+8$7_jZK-te6F&g~ZlIrGt3;;B3roN56T>INapWuZ|eXX3*=zb$pd$nsD0#n6J(${A=l?u+Ng|<U#)YPo2$k^c({s>BDkBj;`?B7AN}*<iH#YaX`1sxLKHmoW==gNyw474d6eFu7*#fheFMf-logsqSBod>xaEP!_#RNijHc7)h<8D|KWdxnyT7ICV+nPU(7&VWT%m1ah&>r-WTm)3RM<!Hs9W>7fYQ-cq<kc_0VyJ|7u;AlnCa<mo>7u34Y^=fV=za=&r@ql?P+@gpSt1#<P60_*VE@JOdt#sgOD~T+&9+FOO$tW?U6e{{*o|_z84g0sPsqHEH93qjjN4q1%c-))lA+0d|`%T$cC*;6DaTVR<gLry2%hf?v(6N_$y`I1T`TxMRBY`VlD)@HI)}+&<q1WLtHS`a<$|e(ypomx(hROuUF}D}Mz@w_~y^O@9mZ7@Jhj<+B0(A6+lwB8SdiVe^A}DNBGY&Dgj8({fN7pL#T@Rv;U?V(QEZ(0*x|YmjFVao2E0H`@Cm{cW5b^pDZpF_^~w5OR!9<ooRMq&~rW_-MRIT7Njt+)rCu?9Qx##}Lu}Bh-ZWS>U|?hEJ;+g=d?uG3~<jEb+Gc=`MO()x1CvU(YZg<&N>bo`EM|Q(!&TC(j1@Bd_f!woyIJ`9`lW&!fWm9T^k42T>A-lxf(FT-mjYR_dbB8c#g`E$I`Ocg!|y6=ykCA$9#@<!<=Wyg}sOz9v!!ZUovDcd8@wcUdiT8S7$<3a-if6`aQ=@H<~`u<h{=^u!#b9+$o%auNojVfbTmT%e6-jVec*=v%=|(sZ|m%B#V7nZi~h_1#D1{rFnb8vkNta<~U}!r0XM9_~&>s+J0Q&;oM0Ws)#}dQ$-Q7qV*^&I?oV1XH|3hxAr&d0(pq9VE`Dyv8xo8&zMd5&1#?8q!h){^I0KV7|~&=$1AIpBwmS&P(IqMhW(+_i!lf4bxF8)Ax%?kwhMGFXZnb2cXn=9l$pl`$n1S@Z0Qhl1Krbx<V~Y&}_zMs+Xr+qMj=!if?Qi(Gk@DL<O2_+YY|psA>^D0hf^m`AG;PuN428zCuh2m-^STB>}tJ5Y@`q!Pp&A`>Hb1Y{S6+wecmCix&c0<!8c<2wnWY!G?G*bB4JQ5)xA#^Ys^?wS_6lZpJ2J@4`MHews6Ss*CS;;i0B8o>!5V&^S;J%{6PNG2X$}<A!eZ0uE@(n1IQNE=r|D!0$0e2Couh%~|rd(*4%e<v(XG@-GVa4XqJ-89o($^l6HZGkWoJMIrVyQ4RK03!!e_3Hokm7yeoJEFG8K%v8tOSoK2hN-AXc70xQZ#tbn&LxPD%l<QN5f8Qta?KXa7C-56oZy6QFMa0RQ;q3B6!x`LU$<oh77JDa^Pb*rX^KhC}73eoR0PesCM*~X%RxQ;b;qqMTNPP*P=`PmZle#$D+a4=LWGj~L`b%478wcY5E?Zz)EO7Eisi)3?3o)mIN8N7Ae4+*!gWph{g|h`xw-Oy__*jJ&y#e)ATkITC%2g42QYXt}%&kfusUOe_iKc>8xsTeTI%()d|3~i=pHyy?ij@lhUKfu~^1B41xjDXDP)UbMqs$m@2@Di|;C^w{ls9I^(zVg8WDnsQSrL;7=1s@hnRLka2R%15DO82eh^izJbe%XFW08fvfa@KtW1B-O&>Ue3`N%OE{QigTY~y-in`^a*1xM-*=l?>V0?h5dsJD(WSbx=QV~nRI@E6#H4GL7mZUgm$$~lrhs4w&`h7VY$2aad|g&LV0FpbG!N737y>&1b>yxd3+?tgFAc<O_EctU+T@RDzlutLfU43)Z;K7`Kr+#x7=i%W%VDY@u}d`7p+*NJaqR+KLQ_g6>wr_fY93uSVDCEoI9i!-s~ek?qkKQC;7`^Wq74)9WLk~D^hta9f63i`+4`UjRQCYsm+)wP_E|BlV_iAHl;U7-<|8pPf2u&3x3?^SvecAXqrSO)OwEh3z@n@$W(q?TDZf0yJ#Rlk{jOlxLdL|h6^_be;!gvN1G#IyO2v0JwOfWI`CS7Fz4HU(hQzX@%?{>!}3XB0xK%^K&QNFAj~Ptxl#4|U$LGSsT*JjhqD;gu=DI}T3@+4)^oZ|OYKM|F3L$-l=l0KcaC)nG{x5HHcMa;~*~!dnmzZqV^`gLh!%a4z?nv=x0Oo0D%<)#jxzZ@QE+6zttkr;l;C4h8sIUy!fvU?)9m^V*rS@WY|7?MU=PQwRJJjFP9|UOaDK<Wy_h^0L1_-5c3a41@kiDD5vgR1bYO(I3SVVw>1Wx_H{>KMK#VPnKqte6v6GJt1-HZdEg3s0{)5&k<o6Rn2_}goT-q*|awAda#u~Ko$|lVKeJ>eBisfduYw^pZJ%imbNW`U-7~>P|j4I<ooj{!JWQ3N{8+7R>>onRfcHa+|rJQ3H%9ek<=?i!sbS5LH|xe*SId;&H4b|6bnnrn2y9Q_B#8!{byzbd0*GTZPb}?muVrqDwvmufcjkJ5DlI2{>oH*qjj@&Sn(ZdB6Avw3v>~jhEF*gTwl<1-AChA`VbzaI0yRWf%Z6{B$f|%k*>?*;NSBxTE<#XwWtd1WO26>;PX&#_g1DcKQV1sMFn_1df!xbANGmWGfnBM{F}(BA_dK$voMuz57sj^5q^^Lt3FOY$alD!D82&TZz38@ZR}6O9`I6VAQo55TQ2FA<0q6`e0@ocW|vpvZRu^v%?H)*(Zmc;A9lu>&@Cd3`eMFlp5?e-^pP0kpC5WIrwK37`zg!3Gn0B?^-ayVgv>$8JD~mvxN`hyh$g#Z5cHPjzl$$Yb9hl=Ee(N&#%Je4P;-uAzVa=-R^meTX3$^!&)$<<&n>b43{)V``=jFqcy<yqi2!j03*xQSL$EFgYOI6bgRdLAs0`rz{$PBMY(-X)=Uwf@anyQ6cgr0Ent~&`^5))Iu0{NApg+Fezm@;JR;0Z($PbeY|7dOS8c3@>8fqepjatO*M)lC=wAoNUFY405dyUH-U%X1jOnb|}fczf`(1s)Yepn&23T4yt;^QkCBGXOnktTSyt9$ZRFsZqzI%w>Ro~Zu05cokyFgBg}4(oDvhb96>@c8_rd>vP{SqTqi1nx=Y5^n&x>rG(|Y?SraqC`;7cQfwi8=-xGMzk{c#J4lLw!j$d>>cw&=R4zQM~W~@*9E&pZSh<9euW_rpGzyF{Bx0&Xgi6n5vkEJ!z_c~X3|h>DK^(vD|-j?FO&u+Vj)(dW+()}Cw%X)Y7&sq^e5vXS*GaxNHHDX0(DY%&~Cz4sh$~E*t_|53Ku{GZd1+$_xn!N;69>X4Ymz;5b?}`g4?K(UszHl9}!pU$`an=6B1kUU8U1_UhtdpCBQ!~X(I9dydLrq4&$D{h*-Vqigudn9kc`*EgmVlQGV2y0PBenx?bU1QTIT-t)?HrZFHRkEy<^~akNv6mw}(XCNtQSy)KGLPPp1OAL@cCp}*-nseu0$(Tcf;4i()}ihV6<qH>}>ORdo^_%5o2E|(;=c?LDNQI!a7G`_By96J@%!$1iI?OCx<mBg$=myq9znvy;VA}T`$-XvYjzX>%~AL5@#PqA@~E~XjyJwaE#zh~q;u{rf3W2Z1A;Y;wUaNFx(ZN4p`sqSoF6T@yp7#XjOw61cvL4AH-dPSY#HiUD8Md`bw;>6VIDaOl`pWqa@wV@HmeD0C4?+lBu`qhBe0p>wI`~csU9%=rQD2L-sA4@-3!`^1))1)@Knf{f|0o)Pyc&-j`J9h~aDw>1%SL$uh6<>Oy!XFomVphePnLEm%u9Lvyq8_eO%^?OeJDd~Qo_LR{x!HFCzE_4_HZKwkL<tgaYKb1snZqo>3avqRI#fIHL*#{o5zH*_2KI*iymURv3gRKl_zF$MW01kVSUC*Wi+!tk32_?17^PPPvwf?DDnkwLmhXupGU6QdS>T`L@yZ(vz4`Nq)$a}|l_#YUaG@-a7m~XLPI&+FnX#pSU)PoXoH4Pi4Zw>|Fx6;D`C93B-A?IIsGf3VXd`t4=dGQ|RR0Zo32$^>^_<`u2)wmUSvkm8Q}Pl2Ptj3KZ|)o2F7P^PAHUmekcJ_LQmz@=DVG}S0j}P9;a)Q2S(|(a@BzA@bMVWE1ol?c{%PgW@d`#qJ;!<22))B5E9V&oYqC^n`pKS6;{5n3kbgQE5!Fg=J`Br?<te7M#nY*M-s8km)*Abc9IAPzt5Q-}XQ~m?u$qqte8q?gR5qLWVpC~Vbf~9wb;)GwZRm=*D;${|#{zdnshc|!wh)U1G;?(%1Ms&yuCAe;l#9J(n?bcP{gK;Bz1}-4RHScZzlK=d&;8fAw)R_0Gr)ifI;Mm3n~shS4TV17KA8!o8a|dhvb+$kgcK!@J$~d&YK)%HHOGci4dL3s+Da1Cw|87u@C2+0v;*jUO|Vi?2dO-46S|Oac|<Cp2Q><hU`}eRV_pbP`5n}I!;!mzk+6&(v-L1-v%D+sWc^L92=okh7I3dq&0{P05^N52$k>J0k@{UPdIgh$t)Wr>45HLDmO=}1{dQec?x~79s#<a{=Q&5mgqiwn(C@%u`>%wFAU?NA^?}#-uAqYaA#I@lW%7&A6{xKcnP@}hz!CRG<pjsZm|lja-c#mTrFL*$#&X-tt=R?g6u^P+5b-T3AhG&d)DlVw$NPS+9BSO*xXoK-W!`b`jPetp-g|4%W8;0v=qJ=!@~@nfcuDS!Y{xx595Sc$(kwxH@=ej{ga`j4zHZWYzspSTbz~abS6WG(%`Cy1<yT7knDa=kKf|j*4yvQ@CEP0bSNt2E$+uU2*Sk)$-=l^xi*oP!a;-Y@N^T5QWH@0emAcvfbJ&xjffDBrnkraHXOIt)`h$M9ndhpbLGf4DXX6-A1J{a*!f&Mvm)g2XxKtO?DhWTG3)RBUP?0rbb>M!??!$LA5f$J*CbnC*q0WR(z7ow5>UUYvy%*0o+NwpYp?4&I#<;=QDzeLWeS5l-Dbou)z!AT|%8z27g>b5)`Jsiv5^-Hg7Jdv4^Y^3_)uJkE>@I*uZNPM<ICh&U9^g{lrA>-G`Hk_trVsijTATT>wy*xJbB3`o{$p`rXuRrga9^*3XGrN_S0s~t88}O+O3tUfR+)jbyBaJ>_0`qU)utCE3)+6r6l|O(739xa#)*;^8bTU~2FUY*(Zvs_Lo6nrXV2y&ATu;Cbu{1GS>_(5@#bENdk&sw9XtrxePbyzvC&$KpIdSXpUwWMy65i6dAU2uhtU2pTYYQzr_cjbOd6Q_-H#(4`xm++t~L)$OBa^Mq=dd2mEQiMpnCx1jJGqp*foZw=%}J@)()}JV83z@pC5=I`brQ5Ww5><qtf^!seiB{Jb{S|TfHZYJoLC?wX+Z-#Si5_g8J4gPq%P_qKX78r;K2FO8wO;Qj?Zs?Sk)=yH=pk)S|{JPvLoEGx%|KUw}8BVFoY@-J_))=JTdTQgY(!u)*EdyM!EWTS~XhpWvFLx$L;d&MnW7I>pTd^ElqKN+2}T=oo#j#TG1%{=n|>RY-84C9l_{mAgDjO<PSP(D?#>Zr(?rhp;{e_8&CV7*BCqpmg2VoSCKqzPH2)iQ)t#)BS|&!z6R_r9;vlOI_z9aK2t)bNE|K*i;a#uGz)m1*@r5qQ~C~kMQB-3IhpdkwY+!5}{#ok-8Ba5wYBO$j?Coupjj|iFc-PWyRKj6vGb>yZAWM2TdK=T=va2S2YKwLciq92Ke?a9MR4wm}Ys0rkdN7wl3O38u-rzYa}y!*T+@bz4HLK$PSsf>BNDQNRXd1ODCZhkxg)K&&*(5UH?Rvbd?(EX=;roX44&$o}!UdEo2*h0h>~jRkQ=>F_v>{Gunx=KUls-K4N&46D2jGzNL3C#bY$qM0=3HFt<HfbC;M}HSz!FgLO4o>9nvVwX@_SClmkWuHpN_TQiLIYGbJ$*Ph0fxc*Vsg5Duls@`kPgU<(ayN#tDNAhLER{UQ&JO2rP-?#?v<!%-KK-%v<WD}j`l?qR#dx#XMcm?Xc3VxWGrmy)&N=u=ibWN0q91Fdon&{`Mj(ODX>EbFp0nH;&kx$PojRX9U_WWS+K6HY);n&r?MWC3Y_^()mf4lV-cFsCn9|L@wQF4L>maF}Xl*J(5jv>Rrb*LuoMQ~xwW$Sv|-<d<)w?mTx<2V&|E9HbIlbLDkiuO$|!jRGr-}R^s&9pte$KehFXoARHr3<j;h7<ZU^oFO<GDQ=|wPOc^`Q|LXE^kz{2JfpWHa%G5xo6rbWrk0a&usUteT10c-+W2IiTpoQpNyl0)yP4zDR2<}ArkO8v%9Eu*cn0gX}q_s#ilx?UFckghTJC*_N!u+Ctj;f-3$7Ke)h@cx|K&kejd&S@gPvF9Y$mu>-euHbq;hUW3jljUFb)z#&(LUh2)|g2?f2%lv^<Z?9;WNb6^;bads(MEL^9S6g@O{CKlthtaFhr(i7DT`x|^IQiphtb>R1>JO%elyzqw7VGrd<>WZZfWK`@3e)U|W&I+IGQCOQ|Hu|Di<J`)Zmen@at(XYref^53#Yc-4b?e|+`wV|%Q8ii{xJw4PeV*p#U9sDQ{%kU)1>D3dLN{ka@co^kMWID@#Ds@b)gvv#Z1pl0NCSc@`MmI6p5s0U*F%Aq5j@`ei#4}+Ai#h2(dCwj{1o|cU}4}36iOHyJV6$xZLtaj5lDBavB_v{cb;<(THqQ~+6MId3|C_<VfRS$pzFw3!@o%pp=aa?YfCB*zF=|cm0U>7A=X=N0bcVS<tNbJWkbqPFYFA}Ae<InpVq6Qb?pp!NBHmXbU%r9OWZ++JY&4W*@^U!q9LhP5D)ptKz<pN01xDgf+rkozR_}#t}pK7W-<f(8*>k6CNQ&{9q3}*PfSgj2=Mct`IqP(U%vE$Y>?J6csu4;n1ya(gP^8FmbtxtJe<SKE4A4QQtx_RXM=t-f+GeX8S!l_kM-@@KKR)3SJW!zMglAu>G$$1*DGzYI^_7mo`UaV>7~cO|2-@y%-#5V0h%8OofhXOE~!#r`z`e>Jl=~a(+$uy0)A!h$QSVVs`>G&!TmA}YDBZlYgCWFFnuA{lvB)D?xy#+cc6PAMQ9%7yDQ&uwdA(Wxy+HmtDxWiK=Axu{4LWXvYM#vn_@eI2bdkw3Zq%*LzBQasiHJnJr{BcwJb}D)`9aI&sGcLS(Y6VTo~F*$Hirsx}paq*mMxOBDM4;v02Q2-unDU_MUa0>j{YG0%j7L>pv>>q))m3693E|AJQ7;qh?bF<vV1f`Xsc?)s$H%Y(t&}>BJ!bf3ByF^9@D3+C(fPy_Q&-(-v>cZ{}BrS_uRkXFo4?VMj3M{9*ri>n+zFz-L|!_X@0KM?&ZMg~3aKB{n~n?bC!xX;rcwzX-62OAP00!L$&1T6&hpg7=kx_X-u@L35E%>MrJo<g?}<{3F6k`7|Mcn3B2*bEzx&^>RJzm#Sk4C&2S*4^z}NdMQO1Z+QAhT_X~ypm7D|3Y?8DkiWR%ko!oN(i&w*eTJG<iGly?;mgeuH&eciW}3Q)*AwoCKAF0hAyY?uzkdtRnZJ+N_<quD?}m8FDS*#wDqa8uj&>|!+3G(h6~=T9wn>=ozG=$!jL}|BoMqq66q1e2bKJ5#x2z7>2bn<grghA7W^<@5U&~UzJW0RDbITklj?f)tek@iXuzfl*nDpwCGFv3#0H6Gwd1<1I{rEz<qi;9qR1B_oLF%b{)^hBWxu>=QZ;90h{-cG)+M%WD3m|?-+>M=AaprzhX7D+7BxeNK02PV%_(Av{{?Ha+S68;+u8I|W7BZ;f5x|FYunw|dk1{tw(*v`GK;8+8WV;3|#=rE>WJTprZ<%WjnnX^3hng1Vz6JI6M*rW25;i8(pZ-KG6sluZgm7h+eggIa8sK|oo5B4WKMCloX0mO~*@?h!Jz|791RNRXmXzo`(q7pe_r>tuu}NOcCg{7X`c_`lseqF7TyZho0xOG-0R8(0!x!2U{RR37^w3?orAd#-9Bu-?yl_U+snpBr*>)uVKK{o15~?G&j=TikZyGa?c!+ePccrefPPW=|x}v4rUMefJo&VYKwPKlPD4vbX#!Gy~_=93Iz?b?nyP-|`q5N6CMQ|!HFfUyPQ#P`@^%eX=8ste6&lum+24S>NlOAtB0`9M=&J`{bf^td1XEB4jAD<`(;0EkRay7D0Jy>PKj(fZNc(5O;s96#ZgZ%RdUWAwM0pm*St~6Cwk#`(#Q9h6=aAlQgaj=zCG2eM2{#D{rn2=}WP6Ow~2-ATy@-<%H5}WauUK}yNFiI*5ehRGfFK{i&Z{am-r@*zzMf}eh`->_{zWYsFC^-<*)ju+%4E<+nT09Nad(4brnP8KIF|Lj3hlXn2D7EtaYTb~%9OR#N1~9#3o}la4`7$P_CjQ5&&|OGZY9i)Ld6k-teNY1$IJOb?%U_f`!F@NOB7)iujpvpCTyY^aCvr1ci0y<sXqLvW_e8qqFiVLM!Ys+drPdl+J{Wv|J!m;lRGx>8LdI3KmZnC<@i}<DTS!YZrnxK1d*UKy;<BVB==i{vq+tL*Y@lmw%5_BQ^2wb-2icHxIS|Conk8x!#k>C(*BK6|ay`{v58f!09n%c(Ne=r8v1+H;yOCI8okMR|Ao2{yIl|}Y<2C4-+m-Y#q$DO)U&i%K`>8|*d~CDfnM`3bh+)u}aF3MNQ6JQUTpGC**#BCp8t*vAzDD+9ZKxFSf@V*4C(s{#_E@C^yuW66vZneD97s4w%%jGL+lk&(k^fTVcDA4XH|Pr1o7-)<P}&&8XFXQJj~Wk&@$TQ`RYXkA#J~X<XhdRcif9_59S_xKPkKT;r0ZS%K1C1ee-YObci>N^Qty5gN4FL?Fz52e^>|1xwAP2zl|(m4<^M5gA@kG^)HvwB%5<;bn#xSQ$uh-sA#^BVxzq&u=Dfvna1(lVYz?!YPlZ+ZQu}OqszL(w;X8Vee~=-_Mv<GW<$^!&El_JJkxRq1XuC@+jMl$)!q}hGc>8r-L`qw59^V7KoFU>`u8};KKSjNZ9*!KwU^o>h^pC{*X=SK_KL)+ROju0Kj^ZyMK0Dic!<+2O+}(Hzi=;M|Y&5;~w?<C{R&vidBGzeGpxDkj#SmI4K2p>H`0A%3xBt3!p{p@fJMF8uGPa?VBdFMJLWE!qck}+q$o9KFC;tyKlGx~c1n`Zw!fEqupr>+7YJ=aG?#9=vipE-*=HtDPeU`b<7ToLkUEdDNCOtKr4o88$J=_DDXFN|CsXOFcv$GgU>p)vkeehfUbkzh~6@ARunE&Q)A_$(bNjy03<v>3z%XpRQ=D%CjUStzT8gDul2rGqc*jn>*ZFBf<e!gL%F#%$#Mn?ESzp2Gv;k$%y)JXmb@}nurHp+CHy-K*bY3xhSLz~K{a0{-Zo@vTD6cX7MeE%Qbm?SWY_TAG>WS_Z4$KT^gv=D4Vt~Orr7kZ}()6p2w6^M{)GUF>IgZ~=`r3Rhw80;og9$FjhsjMYdW9>o%Oc!9Ef28*zzZReFuN!(V49%QizYgjvT0d5O$+O0{#g`P`AG#1bEjW`9jXlz9q06KiXBNFM;WYoBG=e{F4j0`3{my^7`Sc%}`o2e{3Ta^IO5#b$qUz*&kKHpy6FpPjMp&WP)FtWxUIiv3d<6MwCU)L;7=C8D%GLFM#hyhr!L4W+ZHXvP*=}&e^g{pDHFbC@_GjM<yw4d2@Ggb%nWmV2Z7}m;@i`umdtW!on};fean9*@s%Aa%0@{H4Or@$WHQy40AfLQbud|Nl?x3D<UI@2l<^ODMLHewV%~y37ShfO~?9f2z$=pZ&BXgB)AUMBj-`CJ++|7*-%nUp+cP&{#ePkDhmqB%zCG-T(5uRq!boo#>>2ExzG6l?Qton;WNy1TNwHypzB#RXt;Wg|;aimF+@=L^zDdXLurjR&m9*Y$E-xX{I_+Cr?2Hp<R_*d~yk@=Q{f@JKdF-YA-meDtnd_AuD!js5w;uO>+bS&jCs6WT*^2BLawK@fPWtmHjD%nq%0J{RKl7yY~=al8pW1%Y+q{7-2zGUT!<nMm3bBZappMRQq91%s{E4(3`(7p5t!ZqEFfZgMvPiuG54}?p)^+ZzT1W-TRk!JF-`uxyf^UQQ86i~LV8Wb~93?nlmze#_&qg=2)+tt~-hF)fUTGAGLK2hK(nT?VSfwRGn{J?~apaMQXwWV^&|Iib8^;D8~t-HXh^Qq;ww!r}3IE=1^I@4KHNB&Z%ZL$<o?R9Cp8dme9=0A3gDhgBbn{>r-XGu5TGeHON{~O#-)MNU9{5#->tnjReFokY$oau~ztwu7e)so~3CIic(`VxY_X{xOMeji;mSJJh4x46o*-PAB&B$t9so^JA3=S#zi#Cg6`J{61;DePO*nu7NrpUa+x-bv2Gm5<p4!Uk$}{t04+XCBwZcgj;^@2jnX!oqFi5$q@GNua&@7RWytyoSG9c1Zje?US}4xu;?@F$Zk>_6&_+N4u4-WlS%u+&!4fWSaABDhfT{`Fq{*G29)D7Yc(%#U8nX_&od*HP|v9nx!A5j59SrKC?T-<K(L9qp2-{e%H_NS?dMmS+cEZhP9XUs}c)NqsX)`jxJbhb6DHOu)sUbwmw@-?ofR}`CT7oG<?mkL;6$S`|n>2JxkVF-F#F3lE683llh3QyLvPI8`#wCYi}*lDR;r=n<M8X9rO=bFJ*?@oN8GfkwLNV<d&|%`D?K#?R<DH?^a8YLOYzhl++CT-zkU>7vk$u5H%Wd!D;#L;E$e{aJtmE>@Js;+8I)NI=crm(^8irS<3rh{<}mUNsvfi-cA-+4bc7ARKOBRa@XTE>TLl<WjgI+ilUR<O_g7*xr#R6e6<yl<c0WzU^PKyIE2CRn$Syeio7Vav~WpPu5XQ@3G#%`ly%f~dy2ye5ZaA$AIntHT%BqClJQ^opXB4KwZx#bCg!GaVrY)D7}dLO`+ABi@W07PF=N2<Pvkq|>D)zmVcL$&gCTwL;F^ojE$U~oI+bJ&+6HMKI9NV9u*XpCZxr=2xKF+A%bxBraq5M7hvkpZ*`#&=cbdYrlvT{Zr1a84)n3Jy?6K@(!wlg~{t>VrJy3Pnqm0^${OIdLJ!O=6UribOxbiIFps>f(+&-MQ(46}aGhe=D)!2@K{$f9|j(y^*Yqf<suFl0Bd5p;fHt0puB<O<qh4F~$o&OEK#5ArvTAHoih=6_vJ|H`hWa^<`4kTEUDsnSU%54I8Xq5o;TlK?`p|k>egO0!!g*GJj1O4DrWU@C-)!j6gSZVdceM{<?2{A8eTxcBcQ?+xj-YR4rv<m$nxCdrNZw2^I8%G25d6EM^A}s@(JBbM$*htf|RE4z+s8I%s^U=1XLSF@K$J<nEO0R+XpA(O#KNN-q=MvHA7GG9$+rTlZSNbICAlitSp~=IpBTZ9(gwA2ws*!Q)z<HdinwvI&zm~EgaKuCsQwqx+%MnYu(!WA$^U|tO=!uF~&c=?T!~?N9^&ZHFW;(qx<k-yZCHAEslWYn}nuCof9m=ePFZtKIkGgBztMY2+J+}=E=2Z3o{o`vsjD;9P`Y)xsINIGcF-BSeyaxvod2n6sxaWq*;`j9@fJXev^se?bAYZNL$NI`DHi~HAr>Ze<K#{NchA;Ab1o+{Obd6EuJam<5ciP&(kzl)&#{hq;PaKmZq<Q+8szGZ`W^}1+TzjWICUjLQ@ojb2Pr2*<z<Ge$-cU`ZWqkBRFpt=5Z{RL=|H-Z8(_t9fQ3B@B%um<_aTh(&JWi`**E5CsM$kL9BlR^J@QWfI!*KY=>}6!3+v)$?=eMO>9{aC{PKzyU<y<S(1I*?B8-HSIjR&RdgysMb>B^ilbrcVZ|N7Id=grx<o%pWM50))J(k~zr-fMcN`af19<?D6UI9oor-w~mKX&!f2#;j^;T~L$!KKvSswREsH#wG{yJ>S5#VV-d$Hp0`AI%^*ap3e@x44)Hc2^_?xcpG5rV)l#s@m`d}y3BCPzf$!hyAbg4fchGI4p<%42KjlKSnX?!JPaI!W2~QC=ObeMH|RLNgP?WQLKxf5@_S;I`y5Mn1LE(Mvp{`vGPOV$BlcjdfpwZ1-`&E2cu(JE|8jj#cOKQ%)>u5wZGt-Cy`;;5u`UwqJB$QQ59!`-cweEax{IZ}EGBJ%xFFb6_`)3s{Oe3clE~93x18C<v6QE90l0s0-wtaeA0PN#>?V#7iV`ZS8k+{EhtfNdIsS!qB8f!9hP~)zm#jNi+6v@{dGvqgav?@&C@l%o<WDhO-6m22&?2+JXu7BKm#pJI;U(t#+$4H+@&ItY{?;YPZ?K(6_t47FCG(*2(U}41uxtn~;>S}bQ%ij_!M$`G^8&|}*2-8=KWAXw*f2y;g95*YSChp>v^CfFp5G_Ea~<M3EAHCDTsOeKcc7Eg5@I4szWdb<PhHME<oXk}(z)<~2sX%}eahc}eVLx7Lj4VmlDnuUk!LQ4W@K^+_&sS@F4_-nZK?-C_h0N~X$w4ET;zKfe92A^4e*}Q_t!P%nn};_M@enUX94{D4}P=xA&-Za5TDc5g>sUo)c`EP`YNp<-o%U;R<IXEpxk20EBZBfR~ZKN#<hgbfysdVo9u0E;wW3iNb7J>2u&9MVn>@O-M^|%&U3DAjx^ui!2gnGfb*V3q1-KBv{jB@CI4n_U6z$LwmeUMrKj0gZjh&oZ@B)hw?3!j`k5!&;y}Euv9~ki^Lh^}76eBKj+lqU1>zRWTMol!k@gjF3o4fsFH&_Dhf-PY?-RNL=6C%||1aWIe_mCkZ+cEsRUc@h;~e-cDdI26PB2}%l>5gYMzs=_U;z7Bgz98b4LpF&C+lTi<MU&ZWklG-v<&~i@7G;&Y~yMAvv@yP!M96Gb*R73E770*GkrEB3yIT?2`?#}Bb7nlWOGUb_$Z!T{Fps$Z^giTSV*$o%6<p*XMV&cgnE*8b926J&?F}1cC{`M+k`3ci*N`jP%nqBdwITE>W)WNS0{d-XO*K3@&4`)#2Hd){qE-i!BIjrA%=D_b>*92gSe;e7w2u)`N$KNuzf11x9_u?v5wpl|7+xkxkq4K5+35IU+`*xWByV3*g4sw#tVdg@+Ws4@<*Em^uH&K_r>{+w&Yur-@ji@P54P_3IV?c)B5b=^vI&sTrNMA>S}$%_z1o{Dj(>32sSj5zbP*ad9fvyzsr)!KeMlF$<j#sUxLz+0dMfNgqmRQjqTEZ%RLX~S$5!Uo|;f!T#0YfhKZFi=Y$xl1@?z^IDXqA>L#E%{Z!~Dth3V`daouy`~-=M@K;?!>v{XEzzOrAyzM|`tDCV4WI|6^tnr_?zK-!Ju~0wZq13tX0mz>R@QT2>=$Td&AW}=w)uqm~JM`ROJ~kpbQO<P4yG_h-x}B(n_nH00O~CmD%upzvD+&zr{Xo&7qp_>yukKsgPu?hfXM93(ESIGEz&;W_h#2Hkz61S5eSDx?p(CgloT_RX)1m;j9Mo+NT(SSE60u(u8;tpMV~^e5Bs)u5owNb?ee;HC{AGABAz@uiol*uQ{fM>T+pxzS)#@8!-;{C6!TdDhym_=?H4xWt4Zi;(@5VkGW91XvI_o`4Tn-I2^8Zb?t>*ZU@S8_V{|^&XS@DYiigw@r1Bm}y^lIfo&m{jp;+(*Y*oTqlnP%itEH!-ya!GW$Ng*A&??`bc3ac^?MU;d5*2=NOkAS^&j@uu&<cd!IB1htvq`HKKRQM}Z(c~xZDpu$Ji98e<lzbV){}lBsi-nyj95*|y^ZDqwp5YnTVC!#)9$O9dRyR}D_!eo_80upJ(?197*JN{^xnd1I5n4iJWJ20AQI8GD(njf6$nJjt2P5B=F|MDn8Y;tIPP!CjfZw=P^%no;dE~Q)ABXE(hZZk1-G`pxZ%k{^Nyzw$Zps!qnf=E1WqMdEV|*b0-vmC<joez(6#pNgmwc>ZJ|)}IJfHCX@ITyxL>x~=;~^G(fp?bSgnghs-@}hGLk3QsVBt(dwblf`JlWL1beCKUKQy%kbJ&@%%zWf1>Blr}vDFrlU5+;n_Jm(rrqX+AipnPz-M7vpl0zkyW^haVR^kSX!XMFlg>p2e#v9)bJfHud4AVe$0;m`D{#MeM_!zM{sx_n3KloKXuDlWOwV%T`@fVX9xY`O0;FDy!j6||F-O-hrkoiS^qr4jWpnGrHulr;h4^1q8@A(Z4CN<S>WuWw<rMm$>Y|&qqN1^{9kq9AghZNa~UMLQddO^Lgoh54bMNWgppl-ZKn2nT`wFmKR<;P0@Kx(eAIJf2&{3h-R&QYJG7hq--A)(H@Y#aS-{c~soz$<XO4V=eqTnS#kc(^~64+j(Bd3k<Ofz(H`O#e%kOd3O;?i24)zexI^c7~6re+7J%K}2DN6+dO#t_zx4VE>l*Oi%eA{Cxt+{5W*9?jq3^5A%)X0YtfWhI$dGPhP?c@X7i`NE7Q-ypQaPn;^ABzXElR$<TTZOLoy_;k9iZZ8V%P*Hg{`^WV$9^U^Y;H(y1@W^R(wBgS%-e7ivHDm^_&^f*L#P5fB>Z?Mx~Fzqh-&cFS_x3gRlqNE%C<0cjVI)1X;pJ;69ZVn>tsFu1Pq8Iu*!7<o-sAILeC<gQ|{nXJw3$iOFNU88MxT%dzV}WvFW@w>!BYtbDLO;<xjlC+&#6&zjc{->k_qb07t{`_(ET&M}McJ(=mqv@*0|kL}zIoMOzHRPx+EW}PW%)Kk6CDG%?|x_dt^0*BVHLB|JUlcp`KQ&xi4N8@Y8JlIx*ej4!}LxBr;2b_%{pxg2J|A(EW9oJpJ|m3)xNMiE%`TnF83KZ8H{w-CI?2%@s8Ke_Es~ec>&9ep9=c%`H0!SA9k6K@_2YEo18dM)4-h^7$p1;Q4=@SgOFCd*^q^_BINKf<xOxNfu@N5C1YUoiMwg@@QEcx;5BK62S|<hk^JRKo=#3Abu*D9-L$m-Vo!qpVlCg9`GEBlw=)FT5U3rumJOjli0|wlbmRCx-A8yYevLCo@1^OP(XlA~UBBp~+zcH-9??Fl`YN_lDx|-O*?|M5H(-NlgjXZ>$2$4f1?|GWnK|}b;PYM4_xy5qZ9>bh2uFmTD?HLg=x1Sk+6&zcuFNTT|1$0t(&QrHoh7|;EQsfR*niv_-B+y4kso>xn3p(6dStvQ4yKZjfu{Aka_>5T1)ZaQWlIT2`3HEvy^sk1|BNb=NA4ClY`JXfWBrF|Dvt4Y_x_JGfG3hnuQ&XK-t)|;j;Rzuye&g#C`*{%sE2%6cA=?W+0W!@zLTfE^t+&lTAbJ)Uj}!_Q%%p&^6I_0b-?q#%QjEj!T%(bhb*D6c|hLJCWa_V`)Yby!HRQTwWSO6Q3T-da-bGksRZ|FG&4Fl8E7uAm9K|JLY0NRz&_~WP-}{I+w8YpmkNqK{o%vpPdqQ$VitgSzU?d}J7`{E|C2mbFU_^%t=RvN=EOTo4|QA5w0MTi=RT9^);G4v(uWEc&<kD1Pa*obW$9fI6^B?#%S2OO-%I?EHkUt@`c2nU*Ma{LzK&y9XZdDwdvKq=@Gh5ZK*K1J+?T%2uqCIpZmtv^7**wBN9dNT9#>pscj&^<r}B>a4T(T6Jz{g^BDM|pGhd|IL;dE_m(}5qt7dac{hjqaLVM^IVh7y?{<f^7k6F*V$8ZtZKlvX>Rm{v#8`Bi?w9vYQ@!<#j4e2%J<r3ZFTs^&05Z*DEj^bwEKa|e_|2Nt9+Q@KY3JGa>I8!<hJ)VD#EygdCZo)*JP>+ecNk4<@l5uXreLunq>Yo(&3O&qIhs=|<O8ux2MI2DaDHE^C3yp2%E{XSXHM`9@*PCmqscIJ665zKLOq%r<29>v`jjjDu)W-iBDt4|<o5Q|KsLR~Zd?EWfmx1lM^<)ZtOf?96|Nn7xmEmn;O*f2AV#g%ek}cV?lS0bO%*@Qp%n(K=wqp{5AxZfyGi<k8+%j!(%gngt@AmtfM?Yfe-kCEqXU>_yo*>S;KZ#w12x~2LS@c=)r=yeQ1V0*@<sRlZNw+CIr9Ps&2{^nd<rN?wrMkfe6K(UU#B<_n!~XoXXnT62ybd$K7o-L&|EK<oAM4Wl>KVJ~?j=71`1U0EOne`ASGcMDl~&398P?m_TRP-lRq>krtn2M6WYfwH`zpEGJR#O{v<By&MhEI=b2)g8z-Iq4E}^ilaleAlry16#LaL(*un42;>5cR4!?uOiDFo1;9IPrQc0vcx9p+h<ICezhzfuW$jVR>0L)Y=|%IR@!*(s0$^*EraIe-lZ{B~iH=ODRhpK7o9h+#!RxpfM&fo>9PL@V&;Y6xlKKBw-ET-B_pXqn1_^D_h<;<<}N8u#npvfr@E;%?S<vcu(VT&uKMp65ygwo*#65z`n+hgT(Kg8omY_NB>`3fd~B)x<!yWtcY9!L|i|z}!_erlu<V@`LVC@~P?>%Ae-PNg!T@ot1l_Ok|ALZJcZVNp6klRxwJ~h?`FdsYr0R^Frx(#az0HI9)fzqD@eN^D_*vWxgATz#>z2+IRm)S=Y)~YOSzeNPtg-GRQ@aq0mx(oj)I4PwsNn1o62GcO0)SHVn=*nbRJJ+zCk47X2&&Gq_SG2U~k`b!E;HGDmodDy+4Ozk_+%LVl592-_p5B}Sz!4Yo`ERQUj&U`{qYg~zZx%dYE&L9@8~QdeZ7^jS6?#801ZCGuW-%G*PI7GEl5CruP$p?A95oKHQ6+FaaAw?uw5YnJa6+(Mceb^`EM;nEG>S;+^ScXWuwB+JPB7ki;No;rq+Q*jtwGQfK;d7XCxZQ{pcmr@o3ei4j3HY5OZ!vp-nsu=itWN+6oj7JiPd4|uXY3fo}KXDGKz*|uD{QF~%f%=YvdrFIJXN|G`^ne$CP%5TH`{n*=f&Tn=G(|H8xT!r)E^v%SP>)Vt3chbUh@=L@_1B;A&BEUzs^TpsK{{Ldzfe1&qpP1gk9nsaqW@%o_#b#T`+d+qv6F9s1CYOLvve`U8Ea;qL{hL!PhY~XpBq^2Xrh~-J5>^=NjG?dGmFOoyfIdoOsKf6!59N+iXg8fm_zjq@kEfK^n;<@^8Na8(3A4{9?sA_w5(_>$X`djeTf8C!+(-?SUBCs{8z#qc#7q{Bv&m0mF}g~y}oQJn$Jessg@;l0`us2_d7bBTE<O~{gF;_Y2g{%3+E<byVxv=mPpTRh0Q+PIn=!uzV3f)uL0^KBVT~Mq(1?-iR#9A(hS*x;5lR#zSMY9*GanS9maT!OH=<trZLgxGj<2)he*^fW18b7&x<ocJ(M>R4zS<xea2^&H)ul(uWrbi6T0IL%N(gUyCG>Ic>gPunf@C{Pt)8GvaU@!Qg*zW$r&H4PgkmP#pg+Nw09VzY=3yUF4puli3Irwqn;z@lFv&?^a8BEuUpm?soa}l?7_D1H8ibOGQP_c;XA>!VYlN|@xS%zJ0Vc$vo-^3=ga1ns>@0qo8R%a&@$ny_o?tbX%W(bO+s!Md!QKtAL9ggcpv+hc^G#~dLVr@tL5J#%J?`qWPV6*)9jVZ-h1J#OIxse#9GBWExjBN_`MCOmiTd&7AKhpV3WZ7rB&rOw2|pLfg#(1?|r3Y@6@4*?UMGFJVWE1rvV>W$uBcOWO(okTpPZ|-H@4sxUtZbWzNu&e6PgSWDm`(#8f#B?@+CkeFFP>Bzr}ks4NkWdukX^Z?A|^x*mDS<*|s<R~On6mJgq1|Dwn8XOgABzu|WP-!i10&5rgpwO{wOL9PnM%+8wHDH6NJWr!aRy(lwshrF$9msJ0<7rg_EM}zxV=&TBkP3;|p8}CbduvJ+O;|@v@TIHhi-vun?acFz2ruzVU0h!7U$>qU$-pFpT_F(%4i_wn8*Z?j&TNOdHN#A9yg@;SqUEP_Qnj!9{q(G8{+~EZIy*jl7z0Eh2ri#ni6ZG(?-GL5B6Js=X9{#D$Qr3cCR?_Q?q(>vJNJ$0Xi!9wD%tPytFsr8Gkz2X50g}7SIfcQFX_!B`9{CO$3cW`4K(TRZ(Q=S~2cTcvuyQDVF)+Py1lGH7D4}3h`~G9Ed%8O|6qdPjxaVwdDVEH#V)i$np4y_%C988=wS9$~1~Sk$KPo<6*MmKco`(CH60~;Jztn2YZGAV@TEifP3iOA|wXYR+^p4>o_r%-Ru&rn`-cx+zI~5v1|1Yr2*H1GmX*Ae}8m<2!!Uaj7e}b`}%vs!KX|P;JED3H&`Xl%Vdt;tP6rih+TvdWb#TRJ5Aa~)aq(&(gfX8g?d3vmSHK(DsSvn%yfc|-i?jc0_<2@bCahlK3YTq(lDjrEa5icvMK>VSNks_NU5bwPAE9^vDTcx$VR~vlGUZJvRllQUeowCw<fSyWI^h9SGIG>-iJ@JPuj{L_Zgs!rO<0in}u;u16#8{*OmFu-Jmlf~Ho6KtVuF%Al4xYbeyAS2?2KaK3DKwL>la(Jm5xuGEV1AXNWV&YcNm{M!Mvi0+>SVT8&Oq=!Yd|vhY0UslYjlwXDxU%LBnQ&%=sLjzK!4&;SsJ~WswQ>{exv>%(9+-j)JpW0_C_>?c1Mrl#i7*^i-O;w0{RQHAoT_IGbx_iUD%Pn$uq(?!VpmneBVCC6QP>e3_?%$4&0}P<{u|^3Q%RSFrMpgaH!(pe@Hduq<S0e6;o0!f%o|es1Xl`hT%=LkBH&O+$;i%69-`h!BzZdZjt-3v#*nPHKW3qmc&F?HBj%bDU9G6u%}6r@1g06)H!CK*er1=`){7n*%kXy;`QCoccs#}QS1YJd{z#qe|I8H0z>6-<}r%?K|R?&0>ZO>je|AFmEK=mg?)wRJ(+8mZJzJKu{*Y}j^FWIGS;JS1Tq5O@!RHFxpTFo_a*R1nQX7C>2JSPdO0CVx6rVja^t%S_k#JzwA6Ks*|!xwjy4TVHZIA#hpfgB-)QSfWFhuSy&nRTfAlkU%rTqvDtd$dc^dpLw@5n*{pPbs7tM`}e&WaM>EcuFqIMmzS#BXmc<1YO7+$mQ1H+S!fO+>cG|_(+YECR-vnqAwT_yIkot~C{M&GuG6xs5<VZ$BIx!wK-iaEL!rN8mjveI@y4K7R=&m7YX3vuz`(jcfA*2GaCk>eLrU%NNK>AoyqYu-sEChr3H?FrhAzM)%T>c`#=wu3JgL1vr2oE?sC)cl2-l19Mq%QmVc{U<2C!k!cj>c?NoCPEps$S}`zialpg#(qV0)a>#(aGd&0;9X`7@+mVPZH?bhSC?LtUIP8V!Ge>ll2?XSQ<X$-;CDPhbW6Q}2lzkCV9w}kR8|M6DD0^yq?cn(`{>{2--`n`lH<UG-W<9^UXJ??yD=O3j`#y%*?@Zh>qlF8ThixQO|{vX#{r)C%hO(brz^96QTYOcgq-AR!HdT6(tbS3cr|sWD$CG=-KVOdZ*6QP_Dwwj;+0GlkIgC<lufX~L>Aat|IhzJe*m9p+^)MRf2Giu$Ev@<7Yt3{k%9A3yMOy5Qyb|t*vVW)X-g4y7wE$%#W!TKzpqFmTG^xWkL)|}dyDvO+UUdwARkqeZ*Yu_IqXz~k}CQUfud&EDY#G-Y1)El%>AQacP)jVY{boFYv7tvKj^pAFisM?coamXm{ytWN-T~uFCfPYcd^MSUNNV5D$)?*G{3a**gDTpnF#nf;bOMwZHg(_l5koUki6__sE_FxKHu~M9btK27%mQ#_mMw=4*0FscDZg)-$fgR&^WlCB`qLd8)pjGj-(&f^{CinOouA)uZnzK$K)T5!Q=~lwW@vzPXNAsqn&}_F_iI;zC-ydc5cqpqz2FqY^vL&N2ym4aqt!Qbat?K8)=Kylzj$z_*V;XJ(DVyb}Bn-8RWOg{tmn;^BJ3R|JdpxpGt4B=4jqt-Te<oSk^gefc*6uG6dTx$7*-!?um7Dcu^*Ig{7p?k*k#EY~1rNw;tXP9O<v{>kUCi6L8-*c;`!`EyCWE|6b*hO^!T`wKg0LtS!w%>WZt~6^v7Bb*%8n-0hW<?9)O18qVB>qP=RNmM&2o<g<r?{GjinQkv^4KAV1MEou!Lhi<~!X$)d5)hDpOTtnAfI%FWROt=zeO&PW#(=)1Gu#WJA&P02wAEJ542gWWkXbikGc_fHe$w-BsQ`bj!nhu%12=2&!(nToS@JbvF%f<4XIHo&0%M;6ecZ=!6GsgqJ$kj<j!aZ$U{seW{+Cm%~@vk&YZ027SY|bs0Sobb{v8G7XORLeGME4am0R4oK{15_cockNGk=Sx}n{1nZp)r@ZX2x}~*i%(F)fH?pkw`Vou;A{n?f{SNfG$XL$;-%1;g_*Hw$FafI@*6pnj4%3`a#1|O68kWOIbwJAT6y!Q-*_iG$tD+8IeNdtZJuqw=^`d5xYT9`_qC3-`$YK2PYhdJ~MO0|7jnXu9Un7_@@iEk~m7g3LMn8vLF>#QwFVF3p(|U@I7cEF$D4=gZMUvM&^UMyH$7P2lYU|1?{d0(+n`J663s;mPMt5(`lgrG(KcvHN;u@TyHmdS46}FZXIxwngZg_Rn>ga2^}_d_rIz-hEL4;n;0LN=072f)#h=^*gD8NHbGTGy8xRX{1xp4{;=EGwg!S6;Xh#flAfdc7(R@x!F@6u_fKUF<SEB7_L4FKtzp{Fnar0R)d3%}IXT7ET|Um!DL6Fn13y`C4zp8@#U8>XuDZ9IyNKC^?)ToMyNT`7m4&Z<?}J0fSrM*b=v;QDD#T7ocofLP7jWM!^9^59pLy~aJ2IaIeg|v=>pMFQ@HU2Ai+Jh#iBIDmhUN<sqA$yzDHA-Ch+tf_VPK}{jzhXIMSLT!z5Q;{uUs&XGp=$Th4jRCny+BF(cupgO{#%pD(F79gb}3~o})RWZ;utjAwftPuKvBRQ3_*lS9)yu9P|#hywHJl@_aFvrBvtyzFDzXzMC3|#A81d`pTAtfBye|!9l(@m4u1pZh2c`m#r4Do(7J(z^|v3cVE#teHR6<w;FSixXQn55}04-Q@x3HyozfPJS|olU*{;XV>+GX6SmHMQJmy83bm5#-cF$7kzReXqXn3kz4P4_J7~MJ@zR6fXmNaWJE2?~@GmEts{6oJ_r&s4)gpt%oJaj5EzJ82@=<4M1NwK)FP)F?P-P|3!plw1kjBV*qDI*(HX_&0fV~jo9@99ghFH__0N|6p%y+CEbzdA4I>DCXn`{Pb85@nvCBJa{ptGvy<PNr3>3^PfiUX#}5$WLkA9Jh>p3v3t)s;W8Oy*`6q<Oyc_R!f7OBvBz1s48?dl-3xeXBl%JeC>2`;<9=ZJ&3LJOy4(EEcyEjUeLzH>E$jGIMC483l<)6vKEv5W)J=ay<Wn{*P1HlUvOuvop~-SiMlSxCfy=R9kKjUYiX#QMZK(s0UE7!bU2Id*_G+=f|dgX$$9n>fEGD=JgMV7{u?;Y=eFo8Y3#~zVc|q0<s3u8-JFNqbp0&gZ%!&Z5FeWlA#XLBf7%$p&;9&r#ec-!PlBTk~#SwB#iIx=<553O{)AeJ_*c&_Pd*ymr-&24dQF{W5VJHb8szNL=2T~Q!e{<6@?VJ9_nhM+t41Kk4ZSlcW;3IY%9<Ir2oWCmRiWWf^}jYx_~%E)AGI45QmgCG{vfXtNZ3Y5h6+-g8Wj)dsUZ8ElG&vlbI+4ix_U0#E6DzLS5w(#ZQ$w;WQsb`dJ-(&1g!rg7?1#ek*{j0_P)gV0ss>X)dFK{g<UWmE{};zbLyOGum#ZHwpie&H0f9*8sla;S9VMMFKywQpaqT$|{z3OZFMIq*keCP;KN}bzAfs3Lk3MV_!sn(lLNHGTrZWyC7%mE#i*(uCGS)N#-K+7QMoY+&|{;sx7pO&w=xRLgtdtWf{<e3hRkXk@{#`n;wch^cJ6ETaj)8+c{%G0v%4Q*L;9K+F<w@YKtlgzEeyFc<f)ah^c|vh(uq*;9~Qc!trU_l|wnZ)&}2E)lwdDJf=Iik5bk2d)P5a^+3G(PumI;9UE0Q3}M6}PjW#6|6YnRBy!J6XJ*}zZ<Jd#qqQxN<r;&vySxj)4{O+C>`0_3-xH~c-}b$XyAr$tbrdob*_xq&C@13>uQO6|!GLrpx+L`j^VTWs7(UuCz~9;QpQXs3FUzl7mOGXkPsYNlLtZkrFg+zhS`eCxd^Ah0-Jt)I<8ETwA}kkAnWC#lRuv`nTLW?x(Fk4*wF+vy{f#lIWOlpQ4O?ygyYP4YTg<&N8yH%;iZ8X^3i?xYmCyBWEIi&B&JlLmGIUe*1yqRLh&Bu~O<51(Ls$7KW0n?z%mxg*;2M*3PP{LV#wPHaHJkPKW8B)-Wh)~4sj9~f@&6?o0s0j<tRnYnG{!A#M?(pIKC{An47uewL`TCPpuft-Xy+pl&`%_sT2FSC|MsVjqW*^sPFkR8;8;-A1-lf#%k={1u@{!n*f_&@)sE6>;!{-$e9w^>{L@wg<lhtOg&;0%FGH9^`mJiH%xumQ7mC*4Mm|Cnr{<vx+_ci>o&#WK#vpG3o?iubXND{Pf!EQufeM*2=O<P_V5de^$c2GiFW+z`BCA|S8)`Fi@V-tPct1)uH?oj@MQa5v*b{}LtB@J!N&91>3DhR^-d-Q^Ad~2P7Q+&mB@qdrU$=oTB@U2RgP*Z6>FWahlebpo>lza_;k>#QvoZM>G)R>}<}!?7ZE(769yrg--L*|HJCpYd)ze0heBNNGuVVqxTUtz?_byH8q)UujNG}vFBXbS^B}9Y%$)WOd*ap(i`8;dWcknS$rGcJ>t+90i6*<(u$n#L%l=;K?m=d9F!7ffE$VctDdIp}&2U_N%Op;`ayCpVG20RWPrhHtkM@BU^^j4E-ID68VmX!tYMn>{kyloOFi=@^S?V%lUHb;@EH?Fsi#+D=f;-|2;ioamJEpz#aKz%3#^g1RnwfwPA3HLzCTO&)`X**_359{b3ZJ4T5(pE)|W&oY&xaD4y*B0NGybknlSIgoIZ6S_oEh(Uu?8tDF*p0fZw=>1gDfo@lRupizamA3oxbNn@VTmAKbw@h|8bXVVRYJfYFuW@2WqQe|L%CuLvX>vpovLfh?Dp6g5BfsrmjKRZW)9aB_-h*i<^EH|6X|K>aPDvFt+~Gl6r;rdJXhU^<EMFxY0e!@d??!j-cM@z6cfrFWj*Tg*l;O1{z`D3YAAk)I4RE$G$S7~!PIEaExHb<H#e2z;C|KTzhc*^69Jkkla5JYiT?(^Vm|D-IUF|AZ?pH3Thy$t8@s?c(YQ6@HQ>KBjN5`t^hGGT3R{?2^!MynNISTXehAjv&8XFhpMJBQ*^u~1Z>nq*-wE`KPN~kZdf9Q{_nAjj7iUMFf*#q1@MbY7z65F&S4Pz?Z>qOqiR4p%hs61yzF6#SB|4x1o)^ep{<-*oyh{87*-%<XZk4r=29z(-9WZ7)RxwYJb}8y&6Tri_7^M~X2KgJI(Rl6PokX^(CQ&!7(mD^{FEXwjz63ZFHCn@#H`CGf-QYZzQ(l11@}+)(Mk$Gj7NF+)(5N<@z@7Sjs*s|2YA%bZeyZL%+AtmE3xE5EDqP}YWQXr!*%Zfp4VtaR8afAvwT*x1I-Bi^72es(CGa`JpMqC<n{))^U*6D8Y^d90o)nz3W{fGXFfx5UcT;pE?RL&EfE78%J9>mr8W_sE(wf={@Oy!Jk@^_3z*IfJ@gXU)fOmD(52B+Hzm7F^(nhG{?$)})#v<(%Pl9|Q!1M8`2e>|lMFvPn3{Eh~i;q}liFWQzU<>;~dh1;Y>E!SERe?5o71y>D)X8DJJz3_fY&uP777?D1FKK-6B07pVieE!pxaEoswl#c$dICJvHC~vJQv=|uC!W@H6m=BrFx55pM`DV<;z|4lYG?2+Qw^V}ey&{tPcwSKZpT7CQ+^Tb7gV?+gr(Xrv@u(|(m-@9o@QwTx0n8+qkT?UZ#SeJDtl2py}TZs8ZwnV2lY-X_>O4}vlwf{UXmDZ+nDJ{N8>-HH^y3q#iZyS!B_$7b2Y!%lgqxc{{(m=189q`VW%6eqOrmmu6u46-5P1&CCyWOEz4FqYkJrFCM9-Nj4i*#=Gk9@eznX!PAqghf-{ieNIU3J+!V4d(^*``@23*6bxABUkJ53IrN&$o@w8|Y;BO2!-ey9Y-uNqbp?{;~ELg`KcO4Zc0xnDeaWi!fV^QzXj4<$`*4#7+Apgwa#^?})eX%43Pp{DtP~qM5_Uwy_bu>rC5i<2FHO%J2fPk&f3T32h1^ux^<Uwo?D1*4lCzP!xw&aaUix>ZLg@UK~2P9hlBlV1TH+7kZJaO6$j;Y??emD703>T}BL+6R<q9r=rZ;tqgsFBZ_8bqu-S#bg?)NjG635Zl9AqDX9s*svul={56ZSdI|z_}<~nf`{&7g`05c*n6v%jHgy+OEHAT;n^4jduLj<2^|}H#BDCtWU!Dw#EtJ`Scd|7Z}zyNQQ8@sDQaqa!5}ZZ*oo~C2kMEtCDJf<fG1FeQcjAYvIn4a*Jq;^0%<+(fP(dG|%8j+HLTej%vmjZYqugyzwng5?^YLPy@;MV0GejNp&L3)m`X^R8QW34NH!NCzY%9Gq4Q%(V!uDG&paM;lYd<>2K@`U#}p{NjdW^JE9x<Mq|O!Y&tJI8|Xlv7a9Z`l?IISB2+-1A!Iy`KeMehHW1@<>7khT9f2IfcPvVsW$0p#R4t`4RIfcN>0&`JMn>%g@ixvl(67)<BR<jlLk8rLEfTw|&-X_dvVl+aZu@$)KJrpm&sdH{tXZFw3HEWcTzO$m;(VcBS_EDK^-anZkix}43F0mc(1f!N_0io4K8|#U6y)fV9RSaC6|Seo=AH{xc)Al7dUN#V;Ai$c>XvqCD#<18)6`CF1CnNIbJfkI`M>uCuB+yG7C2t2x6r4!>s)xai%vm?$w!(l!Nav~cMrC!@upn@-j2`Gh8MR1{U5hGLY%FQ)yyJ8mDPouM7KNN&{sHUdXM^$m#Suvn;nO0Om-axh2-G?AMW!F;x*pR?8ulGs%$*AI6~i_r1{Cvp7Mjjn5<TSF?tr>YuK-sRT+wS@O_ulm$jzy27G_xa+BXUIxEjGNC-FV<HiapPI*#<dPs5!x&*so`>1=DI1co4E_i0ChkzKfP#EP$3{CS6a-Vb%e1w3ZIAU`gQQ8zbQ`W%!Fa3jiS=t@s_sjZt@tSWG-k0wm><w#*f0;+=H}S>hGUb3kH|G<$x<(5n>!usC@$`a5;J#M^ZuDvAz0fgSB1{aHSgWFj@hf)Pv=WjNnWfG7lYlSuKjghsV(D*J13&Ij=+)pwU9q`(@YI?orsE}CS|F}XXq<kzN^VM#j}43ScBd}#<8(uV@ui^OmDv&=;KF@Nu;P^0&{Vc&@k4Z%#-~N;aSm(3megbD5b6grO8jYv#5XE|6L{uy@>YIb<PP0iPnlPW9g@<8QJS5am;4^>H2wUd1Qtu^k^3P2FuMR9X6s!9=I=>jV2G;BHN$jDJOmvsJV}3`!u>~djgl6SPWNK2NbSs*d75ym@C#)GxbKU~UW<Q}wM@Cl^{?1Q>7yDNnnQ>Dd1S9#oxj*yhjQr^OcQ>XI+`A3PXP5P!kC~jZmW14Uq)64DREPTTgIQN6GZJKpXsT}q;5q1Z74SRQ-_J`<v#&FY+a59Zv&OCLUnrJAkn-i%Q~9f8tlyV=MZ#;<~ll8rzbnIc?Q3Jw;b%hXMR?VgP*}~9I<#daa&ju*+=RKIS{M=Km7o{dxVA=&7JpVa2zwY`XOLK7M2;IN9dQ@VTuC(6w7nrWLVo^edz~3JlLJ-C1tw9kP<DSWZ)gpbN+Eo(Dz%v@ev{8)BIlVIebmhS=nYW2kT}*%%_nRrhnB($-&|#?O^>avRGUii-34C-Jp`5`~28Y$t!ihw>w@~cM6UDvXG548^e_{d)MqrZ(lkgd6lJJVj;-C^N{LNb$x%J51T@qrUID;LzG_>7lod(O@iaR9}}_=fgwaaau9Fkj0E$M`^<K8J1)`x)wt7=R$-T2scMV8G&@Xk=ruM_8xJq!H=yCB*}5|olat1Q{CiW^lvc<Wpkuf*IxkVZ46z>Jo0hf>9pHHL<CNBn-8%#AX=(+$j*4vi!FlVgsvnF>orN`$+OGLZv?;!3t--*-PyTyle{(+*rT}wx8Qd2AX|Po8${h#hWfR<)_-HDd^|7M00XjT;sBxqiYx*AS&o?D&IBB7ocb2ZPak6y7^4z%)^nYG}9r`r8N^7qe8>)v-DRy89(lS5q|C5^@XYv5AX>?yv-Gm=(X4<iwIDm&A*gdLonz_h^^6pjB=v-N;e;{5%xh3taAx$&dn_bEq{&Qxeq;jX|y>>0Y4|Yw7p&hvco6iiXbi&i(XJSgMmEpLhlkPA+E^!v~RoBO>W{+^Y%J1gIf&1RTFov6_6$v!uNbrU4P|g@%r`WMT&gYw^tw0segg>bsg&j@t>M!`2_*my}eTMPqTu3G6W2dZj+5FhSOj*=n%q%dv<=8@b&9YhKFSLhgwPtAOVOS)1pWVF!0)JCIwJ<z_i?finUseNGS4tP(aqqpqO1?&a^UhTHAzJk#6zP}%>iuV>7x0C`Mo(0Qj*XXJFZAJ&-U6JL<J@R5()*sR)NUj@b92P7^g3l10De9lafNB9woxC%s)}&YA88in8~St4ESK~;wvl%vlc&3hK=@nc5^r{R!1D+P{M*Q6VXEhC@T{>kyRRV}y+`SZb*b;@_c=G|M%)Qhj+bx^pdR)~d7wX5xXtvAInQkkwetT381UT;jVa)}>;6PtQh=>Zx0Sh0H4_>}46{_m4FLH|P&oX9bWiNx*v;nWLcfSBg`>ob;LT7XHOE{}0mSQ_*J(nyM8n42#X*2qk0Hy%MV@3cz)G4NKDT%_j&K9T#ndZy4Km65KmKd#J^Bw`6318<IVOPr-)oEn4zoXr+ks|PJWoc;aa4DZeQr8mu7EhOcgZCsa$){zbZw)vbRsx!;cy(Zm92*!E}E?t{U0KF|7P-N=b={grFOk+sIMV;0(pi9%69vP<~;@Ye>}5JobB$%hW!26P3Fr59f*3uRdHD`f@;m@rBu_+rQ4I~>=dl6q)$o#{o5!ufQC8xa19Bxx{ciuS?Dijvy9O}6RD$<RihvcIYjdiXrr`nC}g0&6jq!0Tc4>Yl#;a8^gObiP37;(-!m-q$1>O8e)5)(kNH=(-uSn3T<Ec^CYawnFL|N9<TwWJW18{jvA^>LypHWOx+7DqUXAtCq^M4_x8z01rEbVHC85{<^CzbkPEcIH>Icukb&<ve8DRBp7yUH2go+{;=grWEJ9^5~!!AK@*lW4PfX_c9o+9GhS#&qyzM;0GG;EZAfA|}sm#SsTT+UN;)Q0E>QuCP)#_V8a>HL!4e2Mg8Pf}lcDUo3{N`;ZL`0?Ta_^LQiRA7rz{Uu|##cCtG!#gT4F76A!dv0LmakF?MP?zh&-Ua&PORPpdT=^h4m^osZuC1vWMt8&{qC2}un3-q-^Wum4ZfvslxoJ{hd+4KObSaa5&^L$64eR1wq#vF-oz=0UOO}v3)t`_nxtGEH(k1M04fD0~Ohjb*f%GujYc8KU@BE~1=_9p&rnIC^sV{0L0#Cd&qUP`SnK_N!EVhCj(p<J3i4~pBX~a~s0WDb+R=<?A?o(dc(8tq>;dS|VtGM6$JG=O;>;SzZz~Mm?EB2NNA)wa_I$kSukNi(Oub>pL*W9im4w-3vTA~K|u9^IT=_8ZJbTf3W(W7cq%GNdiLle!-xW(v6{~otw90%Xyrux-bU+;wQ9^gFxNB6dRm`hwfQlDs3u^?qw#eBo4wB}%oyoBy-8xDNZjw}1<bx3NcN778d*Ue0E=;e7C$a&18pN5`~Z^@--1|b8zuGB|ZN$x~n6lK@kMHVv0sC7vzKz#n9BgOG@ziD=$Dm0$xoT(#@z)k&M$sz=$<n9jntqcNk7XRu!;y+nf9pJYMd?I??cbs2>G^|{K?~d(ecxTKtq*&V+7i%~bqiV#Bi71Xwfcgr}!+U}HA{hd@4B0E3HFf(8Q=sZ4r;QAs!}kqNWK{^H-UY=o68VyLBE@i6sv6)uy>6(cy>2{EW7Fx*yK*C*BXy-T_vzp__AY;kyhRqo+<^W<CozwNc-Kl$@Av0w8}{+txp`bL&@>`3o<g3ZEc%UTsJ<WA7jH#sA~U(uQV-)5{lpj;@RwGR1I_b1_avwJTD4^rjI8>awA|08dj2t<UfwT?1G*V5uVbz2Ac|HVio?PA8CsT$T_CO0e5o?6ZFz^heyRuD4AXHx#DC+n;;-sE>RXfR*pp}@?eeJBV4t@q6(G*L#)`Yh<g_BOUhL(HQ)PLU2|P@G<Y1TIw@*0cd%<;cso|c^NuYk|u3G78%I@)KobAog(vO_xY!mh`227EdXBxAI<1$gVr;ab5uY)I-0>6*2p;{f1?Cym&kk(b?@}Y=XpdVKWqiMYilIVB;WD9&TSQ;@IU;@bT9N@7QLM->qw<7SsC9klXzUEY6Q*C{?uUMvg4>L1)f7uyl9d?=cpUgqb3CjchB2~f=I34azuhji*UGI;{ge&R@|E4N<l=LeDiocYz%02OmHNk{pBT#7pcrxIuMvd2GaI1{h4Amf_Acae%ZgP*s2~?_xm)6Nz!Nha#rD6JBu8GCBK|RviZ8G`UN&GD732`AHkLV!PV~3fS&>x`!ah)fE9;f_4?dSXW9$BPf3FP-N-p`1ZRdH>womj4<j;{>0B;P^`!s06TpZ1=iF6nSz7F&xNMRav^1o?d(DdL20ocM!r3%A58QPF`id@PQeGm!4=k;rx_OM&0QV_~E1A2S~RAtx+Mtr?6zFR2g99czfLQmwGn;u*st%!(~m>d;{cBh{PfTvEm5=r2@8mRJBD&}i*$l0=}l=26zQ)Sm1-V<Ef9H(naWcB01Hc2T=sBK*#<!K)B^=l=!x_GigcVm+ma-H$zBKI`Y^05T3cL;R2K<{8fIcAiiVL=$DFy-H}gG_ABDn7=qltF@a@Al_!*=uS&NBmN9tHl4KwhyXTKT<<tn)(!6HTIRlyIE;B(_8ss&);JsEH|RFpY4IQZO`6XRlX@Bv({^+bq-T4?LgaAj2lYijb55C8CAq+TUyy+Ld+6i1&)5%hwpcUfy%eSz5qN3pi+m!QE6>DvQ_sO^*mfTAKUeMq`6vwSBv}j$Aq3y9nQS4$I#laSe~?<ZXKOd(9~B>zI<kxK)?bG!AT(i30A6j6?==ke;FdW7PK*(S+(h?i=#ko4`T;J%H)}>FEbuB21D>T`S#dt;8pucK%8+m$p$*%CEA11rr({XmWpRYa1#-EorLpeY&<?1C|I;4}(_&_k0M7GI$ZtNzHp3F>qxk9I*~D4WHr;7L!W*Eabeba4nZm7g4EG#yk2gHXdJOI_1U2w(A~!n217+spj`qc$;V^C-)i_Y<zGB>=Y@jeA7`Bku=k63ti8uz%^ATzoH%t~5mEs>?v5BZ>dtpr=y9<rj5~jIfSm`a>0Zl#aS6wIen=~NnJm8a<6bZ(7`n#c!%MVpU+UFEth3Gfr39`;`O4qiuqr0W8O3_YV<%0RQ;Z6{ryX)O_6x|Hx)G2{NY<J;QGYpu$OK~@K!z*{SaXcbvtqUeq1KG9z&kuRPHWF63bGZw844YljF@7`sC<$=I4Bv_lnW`zj`Pvr$YxjCBTtnn*;U)0@|1>laM(Q4z%bAXq>x!G&T3|VVot;3B^Dx8_)i>&k<}2FQ+(pd5p2!P8J(Y%T2wX9aws?b0*B-X+E^1os0DCVqK=_Z{Xbw}=ceeL*)4jl|r}hnPlN|-mcaG}M-G`=QDWYBcAMvvASh|^C%`Xp*;@&v!72k$8xSqNXlY3#iKP7h%z^i5QJxG}MjP5(Wf=IBx59=%1H50HV*b~hM%&&;oek=E&$)>54tg<R@2>AamK_}U+@KS6R`KEFvF`~Fu8p*3ji+>4Io8IZX=B}bLQtGGHrP>?4r4vE?Z0)-YHfU(yH%joGXOuBn{%ugD;sAP7ufP`;RnSez56~a_bzDQNO-@tbr^%;&6b14yvO$;|Ov9AL+lj^c$^L*vrN3{yp<*G7{08`!V^a=OguDsJM`5LpMOxL19m)3%?K9_=6k2979fd5cmam8GN@N8z+uct42NHrxgVrz>_-`^vCSQ9U>AGnO=i2H2h!~3uf`-X;21tDo|DQSq3MCKVMo4?zan{+&-+m|}-U;`^gDqzPKX#osDW*v1W&DKRMy?v4nX{Ei%u`Z{n6Tdb9pIC=0_0O%cQsI<o{c}}jG?wB+V+nzPn#O}j#{-B{Xw@CnFstLS$84!M^&!vDahAV!W_db@@$}5`o^?&(yZjcK?meE_aYSP%8<zu;fd7gxPbIo{|+A(HX7uYhQc&sysT5mgC(bp4BbzXs%F6~R#M(fKV3J`an@VMHJOUyN3&tX*suyv@2u3#)K-+d(VO_r>;cx8MKQY&82L`z(|vPXbdTYO8tT)q*oMEEzN0K0{6Cu#ANfy1gW)rD-HKNJqfx`C|LKcC%@(1#<hz@UIKGnO^qq}LwHAGq6-@nIkCX|onO(s3C{>FguHxQ^k$W%9<6F^xOV;wn-t+JVMFjAMdr|evR{OXA6!Xl`m(+<pOq+0h{L`4pB{|e1Y;&xMd7;=9wM%nM7t-xTPiPtbP4rX1&#(0D(I59Fvd8qTq(LAf94PLNuGCGl94_?ZYZDhI&C-2WkA`oPu_1HmZ++JsD3%&YUPLry4FdzvZ6&`5wP6Q2-{{RO2=*y2Dg9nr1U=Ka^tqPPrSkwj%o6%>zslc-EM^N4&IdB@1uIp{xMJ*IPll;_k(YjeY&GEK@!~#Q>pTwj87CqC<D+$*%(nsu){L}VES{TIRAlBe41XlqOj3Mm`F5%)^_m%*v?S1~Yy+52okG@86TJ7#W=SK!x_ZS;th=0FTwY;6Q&*RnS|2{DzCv~8P-Hz?rdR>$sUEgk<P%+A*H88UG`D<pf)kk?yNuq*Iw1@H-kI;)q?_n{#FT5ExqFp{xqt6hR*G+vF8edB`>{9tr<k3=e0UZgGS<r(&KG(#tV10~_2!Ow^DUI)_dJV=i=YO1R+TkYzw<DhHNF-Xgzj?hQ`@I>_t)`_FRMg$vk9W0Y3@7Z*aPx4?<>Jw<XLu?Nr3uEXMum&S-cD8BV5pGtf8WwD<WzV`XAQW_eanv`y0duqx*KSTo;gcLm6qH=|b_nG(FQjxSFa*&w-byx9h5DueodZRv5~#F7gy`fA5lQ`5}m%A8yXDLj0A875;6W>D-pUC{=%>Brjok?tk9XY<uxQjafPELB0@-Gr3hNg?W9&2cZFTu29KH!ZzW!^v-9Orn*KT3%#97D;*b+;r^*P1>pNGp>T_zw}_Wqsl?x0gp3Vz#wJ+W07dl?hLx&O>W}>DuqKL;W#*U*DVbot&>XqKW`Ov{2%W`)Ximu@b2mXIeyr$QehHH)rvg9vTed216*+>~l{5_8_ZEgxK?dn&?wEHRxDIC)954#f<G>65IBrI;iEoa)hG8JrNRp#}FxT93K>sJ1{$>6sT#&4IzIA2D7I(5@IChX|VM2grcA6T7Zg4sfZ<oT=tB80Myq`JBr?ynj2Tcr6ozW35Y~!pC`I*pPL7I2rN<|Yk=;4hw%r-u*GFbWwoS$&b-{M~H3oy0MtZZYcDm|W-NES%p0jsYrdrhf@%NWc%f!Sj;1(BqU;Cs=wb2_ACw5I@VS4|~^7e1mBqz&+Z%IiV{$C}dTe1^MkTswPD@tpO(Lk0Ad8fq4a9MlC;1vUp3>XsKx^gNg9_<Ko5nfB0n&vmxB;l6U2<^p$_P?U@S=S@fM_Z5~k2;1SwsQjhg9W#-cg`JImmZn3wi2vNYY9_V?x`=jThE{dVx&-166gL$=?EZ>=(tiqF$A87W#-dFfO!cgsVFxxcZz^q5y@yQ5dA5bWmF*9(-?T_?aL=}P!=Kp?`MbdH@>2D4ye553WR7++-?Hq8`mCpi?<{*s`$W7NbrRs)k>t7LDs>UJ8>;|(t(9>hZnWkbYT)MSmLuzBCg*Buq)|g$Nw!vW`>hw0`H-w3Wz!7#lCLYav%D)A3-}LngeSr_uAR4I!ev)|x<+YtdynD@DaDop{4Q%N*JBK)aKEb<PzGy=;+eoL<cOgM@UJ=}A--`w4cdzSz@yxML_6CJaKDba!Xdrd&F(|0Lh}HB>`U+w-UykT7GbOuM|v@43vv(Xj$dY1NT2_oZ@-wGNOhp6OaCx^L$k5^VO@>2ktLLkNP)Vt$71G}Wl}A*CF<_<aLc3o0uVokz%7Xm-apHC1}^aFp2Wf|X*T@Ylwjbr2NVufgSg%FaeBR=EzzcHlP>~1`3tTo9Y>a<D8I;*BCZbaDGU&+`*VZW+=QjAdJ^}8U2cbcr-cJtSG(=E9|3L(93d+#{epJ_>rm9;NgF5*3v}~079V07;GbBcJxIFQ*Sv}-DEK|^NXM$tuT`fl7JgsVYiI2&8F3En$?wM6sghlrBKN8j<;z&RG}9GpnH%;E^sj0sjn$8IuaVJ6jxr>bMA(D<)YYNo&}97sQQ;Wlou``W_|vf;9>Pw{xeN4oFSG5KSx!o-ggn*=${+hvXe+MujSfzyA5e2+TEw{>^XN02326a3N*>^6)S0w<#PZvu#q=qCfY>G0;TPE5Wre{`>@8}r{ERAttEtLS+l=FaQL!$dzt@spLt4OJXJNO}r^)XYO=3%gkFF)bJKS1hxGE&qvUz9-C%y0Z9}4=nzKwhb(>SFGTuFTiLd4w?qxp<3l5T|;svG0q)o$n>gKBt9srp~@)1-Q!|BUM==<aC##CH0%MjsrRBj<*)k9Adn*(u(HW2HwlYt)zYy$t&_-TZlFR)B9&TOV@_ExA&KS!7pri#(N(tB_e<7_8ol^q#V6?i9F~L#4xdE;Pyk_()-25`U>%deRh6@eh_f|Ff8I_9kyoHVIA@fCi}QhOQ;pr^_%#X}MsJWaxLlOR*E%sd*zW;9B|0vAVg_&5fAr_==#zbIW`|ZT1diQ;pNjb(sgy&By_uUg)8^$~Q?ZC~-;a#W&_wWv{G$;TyNjAJ6a867q)hM5bE#8sA`5O=EJ=Z-0k-<$2^z_y0&pI}SZe%_!QY-U9q04jF2YCumD@T{2!Fg*AvPru2qSF)u*BZm%rfjcV!$$HW@^1qv(7ljqY@>~-~(Dfj)&eKGVMLrs#UJE^nDGxpt}pA+B|zMk^-{tG53mE-Tpx&-g(4mvNH9_l7!Rg0MkN0XDq^TC_yA?cokivUhu)1O9LL@!4>GZWLb6%%APD^~!&0JAg`ok^zK%k|YAgSofT2}I|6pBM-7?*=&A{KB)#_}%wQ4+j%ve*$HbX67ck1)#6-**U_wAT?7y7>d_V4z(}le*5i`xq6sv#Y`g-vDqnqC!7##A^V^&@DTMY(}_%u%A-;ZFHGCn|D=m~=YT%~0)1d=k(_BluvZ0PnOP8Lg^^;mH8Mh%DU9>%B~Kw+;X}rY<dQ(P-303K(fmp32J_8-9W{o&qHHE$lY;tur}+hP8M~;?kagrC=l~)pcBmVsxWWBZB0edkeSuBpvW1=4Y+E<$USVROY3K^$GK%VW^&)C=>Qv2O$dSS+R)XjAwTaM5*on3YJP<#i`|~OdwZt!(AEcx7G^qwP+Ut!k4?CPRn5i9_>z1)#zQE>~qQzdKhF>5ZVJF0Qh`VFhV)|?z3Ay=okyW~DXbHbL&=~O>&lTu^Uia%5lQG=;oN{Ay`s|9^vKmzm*?#;icRTg2=5NI#?GBppjbZxe)`m96GywVTrECb=h5X=|5XeefLUB30(fQ(d!@SUWLC=_@Qy?l8^Hj0-(KO+F(OEE0%u)zMO)@NXJiFHtC)UVr6#DEoS+j(Xlu?n9dCd7mxJeJ=Px!tOdm~k#-(t{p@ze;n81_rGRCRe(ZbWexPfh-TWRp|S9?uG1X4uO96l;qyh}kt6ynjr;qC`tsu&rP}_lfi_>;|(Mz2fd?-2zVwh`woDEyXiPLdUVwxLb}EfDfD~3{JhlEDW}UfB4rVwT_*o%tY%_U5OshJSI8!g4gN^uqVYB`E{bZJqY+P7Ze|P;7P^Z!e3gZ`Uhqrl^Nm*_9%UxJ|*ocX@JZ}s(X3rAzJ9|S2Psl>kfQ9w0(GX@UUfql@gD}t1I`VemAy;R}^38?BOoAf(_?~`}N2`eR}2~podc%sQrN5DNT<g&iXVkJ+oi%JGI1Ahn%5)FRb?dpeO3W*=(^L6NO)P4hQ$^jqNsM;x^H#IOLQ|P2y{Y^ct(CG0`n`hIHGzg^EFU)1QQf<X5w{GzH|ZL8*taBVbcDrXUkB`@Qk=LQ63R9!In_?&7zU?n)_8ouy*Mq3%;@-SYQ?`sI~tj$v=!SB7?XP3szX5*=GH#()}^X}<$a@j7wG+&kC|Sq)984y&kUI|lH-UHMUWklI?@z+7TkuAfnWfl6!}bUYB?&x#879i|Z8O9%Kd)BvE$c^%Xv&8afsEO5Wv0~}#3QoY#z!8qzH|1dIEv95Tmqkj1{RlM&RXQHlf=?*){FL(9PmV3fy<$&N~Rxb`LtS(|Yt0f&J5GUNsKG@Y5enXyO`%$$KwCo}1|G1EK*mI__sbBCTH;YaR+vE6w<YI_nTh3U{n%B+Iue_$ClsxTJ;<_Z@2b6iZER&T$m-Z4?WFV;)vLgTY<Y;jwUJJfz+L<~Ko}@jDa^_{^v(R`I;QwUWR4VUIbSvIS+)}mM+C0;j{$AdTZ%f@!ts-V>&M1AZx%3jCjocg`o2&)#d8u(_@?q@<qLU~K){$*0`k%3>qm_rG?y3i&uQgh=ntBV5Fs_2{gqkaQfPD1S{)b;gk44@!&NLswUlqTz#0!0c&4W+bTIf+H*Z_cy+-nhmg^EBC0^-|bWEWAB9b}s4SZT`euS%5h#qbK?e)k>qxjV~oRdZ?p+d|0Ea@M!0hrxWIOHMOQLq!fH6PH>^u~FPue*;EPUu4$8HLx?Ob5vJ!d(e(1EtMDAT3Q0|f4<`o`Q8Q8rGigG&5150OVZ1@jT{XWH_rhLfPC-M((P&|yp;M(Z!N=r>$AnJvDah&gWuC{E0#ka!v(`W<cE485`z{2^LL$MPQp&zC@kB1DKH@?8SEEWRBHDfvX=1_+p=Pm`AWeg>vH*^#A(Q0-z>4zRU#jeR9`&;8l@Q^L>F%G{PqXG0X6c)OF^*P5UsYxF9Qxbr**|>GtC<FD`kQ2gytn=M`PIQCBE=^pk6qmpXtv;_L|ptj8*HgE+wNZo1wBmYcP{sNVHMSrZ~kw>>(i&|1=88>%j9o?DlstY&CZbZC?90t*dQvwZ&v%aGGNUw*s$J{q3cx3Glzh_MRz~JCe+xep#lt&J{oxbxQvSaTw92sBN_j@tCl&vN7LXVC_v1(#Dj>QOk@&LYoqE!Fj$(|A~xoZ{r?YJZZzo$V6B0zUHIx0VbDMf&Kc9iZ0Y0EZS1d+q`OR>}7ywzC@~}-HKo6XJ~unVC&-2)oFjSK!-yc&W7=HX<g5B&><-1Pk9a_A5&0pe~YLRI@d8rc$PI3IW3-y9}>KU&}@Y1t`Rr>uc#gMfu?l5jR%BG{$SY=z^~{GHDU$=&OvOzA6jAhr>KmW=5q5U;;wSP>PGTq?fNJ?V8+i>HsL2keg=Fhf}AM)BVQrTmrvIoH1LI0*g!s=k4@dkeusJ||EHK5HppY3v(;_L6^TUvZy3UsavgL_m_g?09M7gl%%R?+`}t$&R&5)zLYt<3o;rwJL{HD$kakQp9Gw3=!*ntdjW$mZWBfbG8WCIRkGe39L<XVHjg#dQC>Ooa_@{Y36J=>7%LM1MI<wiI0u2K?-kqdQrXwX24IPw=r4?wy;ux`|OQRTN`^Y9so%BC~QH~v;Us{74VHnQt<7->{Sfc`$5+lXF@F(O6kj8x<Jm@u08<bnbgwREGW1>^39mLNJ@;<W2dqO&5oS9aqvMPD#nn~IO>>Q|yUSKbBX!&mPyXPLWnf;*8iKr<9`e{I2zreM{B=cjzrb)?p$FT0mV2rV7^eITBtBwHa5`43Ox6z{XkG2AEe-{9yzT3e2@vmT9<tF-%Fg3PHtqw%sO;QiiH=;V)?=TI@zffJWl)gu$8xz99+Im`3FPVp8M;68kxh>fZ?4#IPbo0P%-;Y2?ZynD9-BtTBFNoKbRjzNK9!#Nr;m=vE)WB4T=W?~<`uh#Kf6Uk56q%ZR==?`n2>ea{VeQZZ|IN~~pnv$c4@EyRrQ!xNqhrMvQ46JLBw2sd+}W`T%FAy7N2az+xvO5S8W&7V5J3LAQoaf9?`q_ZhgtS-{iyJ#IH?)}hr1oA%Y*C6uee%jcT;*{i|$%l(DoI)|E1hY^0qe^Otnl)-{7AcyRvc;T$cmdHA=0yed0zc5>CZh61zFz!ICWpeC+VlUM0<S`_O6rsa0((i)?1=e&80`)m%N!5BNVHRo}TIPS$odW_55z)=+RBZlalVAH@-3zF$UG8XxCvNu$|pP8|%g%QQO`Gm5_W;#3n<HFPkP8&x0RnUF3)y+n3YwNlm6bVYr?;Hdg2+ay`#|4hGSewI_zpW5V{EXO)oEwLBamk0~1M&jal?>fF2;grYG+p@N^sfLm4NNfQ4Sa|BL=@k?=sZLz)Y#Z^=@fy_E2W6L1DznOTQE;qKPCtkVC+|YLRdZkw^7HdN_1r5Vifbrkx~`iqm*s%()xx2|cl$C_*NhVpW#C%;O8+BlCOXgjU31DfI7Q|=6aNpCg^Xs;2KU8Pg5Uc}yV4)jUP9hRtqJzSSLdHjvyv%+)*>4J$sMcS2xqCv%Q_dO8B>_MDc3-}DrUBFnfi9(b>dN)%;(5$Dz^3dsP9sJw@8dvw&FJM%amF2OsSxH-Qsb-^;__lVz@Hix}j=TRS-K;8f785W72|TmrEn{bFM`;Qya+B>^pz}@tgqQ4|Jk-0{y*T!dBf8Yde4IxGR3Oelf9Kzux;3`%8Tl+99MslaS$_o>~g%l7jss-9n)b5^ZWMnaM2UmcsU?7~v`pvSH2uW1_OZ@07RHTbmUXyRlA+J|I4uk@S!P-G<LM2TeOPS2Dk(HsB&cJ*d83BFOnvsxwGG;cXxZxyLKqqX6Cu*$RmPVpH}dwj+H*sD~`CG6{{bv_X?$nZ1kRA~b-niyXvC)UVgf%7jyY>$9aoUTQp_s>{Wuo3cSX1g?eXu#k-VfhVdkfc!dwZd`q?b7)bL>;F2s?(n9~ubV+ah8>T1NVX(P9*Hx_V$U$k9$}Qd3$*OL$t253ye-+1EZee^ut%9?6(}vE%mQVX(S)*RS>?y~^8K$zkEHkN&U4QJ&(jb3+Z`=!gLeqdXb>i~sJ&{;CSi7pe}JtOB9Mof*V4PG3#<ldLzTotf%mm2*LnxqYLFk$&dE#Jan)jFg1?imZ+!yStezSX^h}lPSKUUV*pK>=kxOF%UQRKZyQL1|?YNTQNlmY^B=s2TD7OUFD9%EyoHWxBld1pFNI5(q)=~-VXK12D*q)jK&+xU|5U<@(JVhq}Xw2EkZg{u5#IY*YhgsmxDCv?mMA!5O`SX1HBBIK510IF`;2VVBXnEQC2;V?FHgv@L+HuR6#4n<ymI!i_WtG3Qycg&vjH(%{@rdpuo=0|ivzR|(hkAya!?ZQ>93%lrshmSWjyU=q_nqq}!<-5kz(0I~?7m-RTan?;0U8naGOVNQ0{n&@ht7xeXkPey#~qf!P~BA0Q9r(=5ctm~!QYI5I)_B@3j(tZ%c@7GT=2Qr7W^W1BDqiKkodsl<|?@#s-kn&n?O98EE}OaP8GSH2Hz8u{pa#3=6C9)wwa#?=8Tc#MSC;KlJn_ws#ZJLv=#INN4YbUyF|4>q;qW`!j~^x7kr_OLs}ajX*zI2><^u5kYeS2br&j}J6m%X{J$o1nR<a^H2s^q3(vt=#6a{HTQYJT|3m&a80oOE)!xq*MMqX<7-AB#LI2sI-c86AkC91Sv(4)LHtbp84RVuEX&<YSu=k0_>?l3BHr<-z+MDz`VH>FT3!(P@R>*t&g#RY{);yqey!;s*&1<;ADwkmiG`emO`={zp>?U)8Tq=A6@M*JfmN}TX$RG=L<}d4V%*&1Keb>E8{;k(QY>7EyHX^TO5S&1d)eH?k5A5d-@{wzX-f00dN=Sp=s_3bofIRj;)*O>(<DG>^99^wlp%i2){Qw<N?FI4L0PPg#lYgTJxWoKEnhqubx<Hm<JFVJoPUL%<9kO?@gqh`gt@%h!kB<cTyol+72gDP6gnoO<-9Sgdvrw`-51$k$Gnu4aMUzdrw(Zo9%tl2Y<axCa^b>l>RLnl18q2{7lf$@AVM^aY>K?r|7|+If5`-HSU${rmSyZk0(r`A~1<v;uvZvcuy@+-b=TaV{yVmcApKx=i1HsW;ch#=qGIul3D{PMiJbK-}7zXs0cGSc(HMTvn>y$ZIho@GIN^C%7oLFD4`i$L`DWTqOm9nSmxoSGD{eL{|RWjf6w{oPtyC+{a9a>VfkVHKTJy*DD$z$bstBR~w{Ds8h3a2U9Wd0TS|9-_CHAW^%_>4q+D6+otEH+cUjyQ@n3(g>=V51;TF@*8^isjpU9oOf9{?!GwQ$@-+VszC$Z8n!xd;)vy6(~Ok`?EJx9i@w*Lg8zS)QJ*?^XUom<X`7^lhnnE>C_AMa6qVwt!zsSbvp3n-g3!6EM8t+yV1Qv(FR^?`9?9OVlR09MrAw3sBBC6*evfB)gDtH!#QtP>wbQnw-fSMR7|#U&Zh1%tKBp)p!yUz-*8pDcTa^@<0UD?K><z+yr-j|U+B)GhAS_Kj+ryu|G9^ItH~JsLdgmc9}TMO?mMaiq?x-*UG<(S(#CKep}W$ohp@mx=SAC9<br(#S!aI5$?IBx`c&lJD#*3}%#75mGhKF{5@`HEXLoWWx;<tX)<M=vDYTvPPUqv{UB<_Pt-$`@qk5oFG)UXi)+gy44@c$)M<)IpeTQo=t3cPc%&pCL4s!p&&Xg6ZrVDW}uRjHtj8Y1FX=lo&a&C5KWRk}Zi{#;&x2nI`7>nL<CDG$NMt>3C@Jr1}Aiv76oX74^4rYZ0K@+(4v3b7V)IHTGb53$Z3&qrsUTY-YMZbYr&I?SLz}^(j4z5P`Tt#JYf2gMct=^nmf$o;JCYqIte9eyEiaw}n6DPt7Y9)8V@|DkX0i9**MH~IQ;YI8!IyLGqb}lm3-cmbEwL*7Ee!{uYo2gF0>&VII!-SteKc}xclK)vgj=1Xk#Q&swXv#_+$}Hpi1zx(Z;!X0|_Px|C^c^w7CE@mo7lP|&$UCtoCHLT1eq5-^@Y<v>T<5X?L+v@HfII6tEO;Ni&_0Wr>f8~$3>Lw_zKrRBz8El`UgsYB@;$nk_wrIS!yqDx;H_-;>Ql02q=T<Hn2XjE^Qy*!{kRlpI`(bEImKaoV9J5eM`3ltpX$ZLVAmR`mFkmJCco}Bl0vFT-YX=G2?F~}S9C=@j$JBc(5^Xx+R9Gr2XZOU)%sZPa`axpC2<cjvhJqqp2`@I#ifA!WVN~g`@#GZKA65oe5iR-(psHJX^B65S11;%m7J}Z&2D$Cq$ZPFjT0m<!S!!cG@YY9OLPfJ{D0b@@MZFCaa(;kOp5x0D#Ct>_9A_mzW)2(XSyD?bdXQB)vSTDUA4NG?Bl>(->Q;MoL_wx4%5|%cla*3zGY@8c9S>hZ0?bIymbcnKAi+BvF*%yW(qT&-|jsevw-QSX_8FThoO_W=jN-fiFS&<#WljS@gCOWpk909Okht)+xlAT&+B&uT17?Fub|VN!|4n3p}+uJrYa8`v)<>}hjs})s(lUo;Wz9FYz~>q_fFCp)^WRH?+5E-h}KVhfChVxh}D)T`ZnFf6(Kv37eWg7L!qh*F+FA{VkWjFf6o!cmjcHsHe-|6+g2TY*HLKwOErotVay<>%(Y$x_IAVk5>5A<ixm^yq9ojo_%(bDHVc>NGt^hz?H#w>OVwWUdb`Q9-#}Kh1@Y^0)gr~e>jzZ5qo#55>FSuj{Y&v8`AY+ex8+t=B*;J4WV^02gQU-ryO#V8_(rDKU#ero@97)yRmpdJ)1#64-hhoimE4R)$a5s=vJr0HbTujxHTf?`dBJ&QDy4|l7K6nQ_4+FKQ&}>8mtKUl<xjKYe8a50-MOlHtSK<UGQilqdK#$T-<k@^7p~dtaYCzW9c&rDv|*!akn<Eg09%YqDke;O>=rVdedI3kuc~bT`|`Brn(h*f5vTaOzG2L$su~yKH0b<P&$6fZy&}xq8#+~%;M96XVk2sMfPUQ=WE8=;8EvcJai)d%P)Qr4HTpz*9y35jPHb74_)>XA{y#-uS4a9{WxnHUeYXuQbe`s7G#XDdl`K3R2*5Y7A^JB+6zGS)P<2-qqSLg8)K&FwBs$<f3z!zNNMtX&4qxsYrk`7A)@8z#_W!6qO*gdd6|Kw`anFdx+E=n%`wGDk@c%OM&g@AjT4P6>yv@p{sy0|O)xpDyTDZQ&KFcGNqi7aR(geki*y-X0;Q9-;iF^(E+Ah<q)f8w8D%J!1c^c3rb9oreuHwCdPA&Jj9?(-wiNSG|f$*@xQbe!&&GUjt1baUgdO*n;(N^;;{bV*udI2FN1&Mb_9r?Q_(otq;5X-=Mg(NfVk7Exg;{r9xNA|Z-3z&EAUi3uxu5uu5lU`G96n0SbRv)%c^Xsae!2cJh#w5%Um*60y<%Rf|%HIvMJ!>m!yzks?*qydP$`xg-wS_wy>fwJ-+Zy2iuQ?9N8z~ii0-cAIaed>Tabc=7%|JoEatB^6zAqCyBj7n$2Wv!dW9&(QFV!N^bO+Nfx*`4vp?x}W<xFEsTTg0FU7=Iszhav&xl}XT)yCtO55Wr}QDDyz?#=+P@x^;u7QnmE@d6=7+m1L-kw442>8lc7llj#`tha7Hlf<<Xd;<NtG`I_YOBJW}c?uer7;;Q6jgy_NgIlrXc9}k2Jkz7FTqPDK4deDHURD8p`9hlla3`yF;gLbZ#(*)o=0ZxUy?fvpdX3zpU8I<7T~3D(EAcBir(u%N2l{*S)Vti<q)YKZ{OiD4L;sr2siS?-4A$_@yM*JdtK<i3>AFRv2HVO1Sp0SWrN8?;TuUzH>`BE*t>|wBbNOY8<LZg{$e1<Ax6zwj_Z=IE-we@?9~<I}4ugF7HGRxiVXySQK_m?Y$&_hY@&M03|6CmP^ospH=7h^6?M*c^BKj`XvE{v%pdNws%t2Eu^2EQ2-%C!6Y(f?C$y{9G_i6}Ihlzkzc0YJKn!zlDcGj(I`IVnD9%?3g!qZ$ceBJTJs<tXi-C+AR?K5dq%?)9W(km~4eCmU8jQ_7F2KcKYl8c-t$@5m$98mc+>Z)sa1}lNS<wDF{_1c6R@%t4wttsS++NF3~!6Oh)E5m{$&@k|vf`;*7<kQIaj!bA2^#;ySbs$`c$EXz9Nokd8sC$i}Tfz<yUplH{e52q5Y^!f3-ya@cu0X<F4&NJ0Bi+YzuZgy&xUZ>tVNGU#V$Y&6V1G8mVB{z3B7PpbjQ$@qube<yDAttBME8?t-B^`H_Sv!AtL4KXf~c-51M|3aWE{Gjx{01Kj7i?WKZvT~Wz<4N30DD_Nf?{ieaTYDJ>nNTY=$8<ok4sFSCvW=-G9qw$}Sq71vkg%HQYmv#;tOctBx965?HdATA*B`wtFYk-iv<$o*%;xN;Apd4N&N11Fkz_+G&haT}CeI)1cOPfvJ)?U3Fe^UNMB*XxtIA1K=Tx&}jCVYLLEb2&rF*)|4o;hauK~lW3{@1sNd`E2}-<x^H=Lmzi!?z7^P~2u(vryU%DYFk8?m-m_sY<vA)7%H@|h7WxM}J|=XQwI)lM$citV!k!80yB|cqXm!kJ_fgeo%;S?ps`)->mj1QuUwJ;@?@d)^Vo~I9=6C68KE*l?<V(|Jc5NMVm25@?*4xb9h+Ez|I9Xedxa#)Ge=5}|qwSr|$)b>SwYxc{3E<(+N<Hd+rnP{V%s~x-Vp`-NpQJGSFn*f+8K3N|6CYJ9WE%r+^-!avE(rQ*yFCT!pIveMR)aV-A@p-X{00jY0d|=ef*QpZKZ1F#xQG9vpT#2djTSS2{k(AvV+N^KIWz(NhIdKrYMsVZ=_2;MF5A^t|6U%W{)b(GbSAnA^BR&Rd7yt-ha4|_0cGkA^O#qvudd2ZIm6C(wCDRVx9PPB_NZR2R|%^eA!MNbVd*k(|J`J{M<@K*-(Rm!ZqI#JdLt0$9bwk^|8mprJW#DgKt1ezsVN>MeZ~3;d>^~w5_j1h3ysD5n<G4bmx^p56UU0x9qBus`L>~Uy<!<vNRPIxO<J}7M-cBy%Z1ERSc4w3uM2#nF1Ac{UV@jpbeiE%t*V{*5*d^{qn~nH=}pFvX$6=s&sJrs&s6Tgm(sAW#HVV}mfe7@s~b<WQbuDXqA5{#p#!y-%t_=FU$59lpr3zQ<!931gPI$*&HgMbzr_}P-@1uhEZbEwgq0+IR^6;w=8E)O*QEF#3g!cUX!i8?nBiT%>H5r+e0O3I<a_J>-oD>o>{1wd%G%LG7_0gUHqa+aR>$@R{hx#QWM3A%!(eWB+1N?{(zGqPgWKsx@RgR8+&xQ_;t^FwzvTw2zhNrtMuYEjsqBBKfCYLfaBA}7KqzuAk5zxtT#q<OjU?{LpPKivXW@aG3-)}l{c`}+FKFD8zyKr%Rk2$E@@Z$)aP5A&ZE&V<kgE~@0ysW4ksqWNU?=$oFA)9*-gl_7nP02OMdP4hjtBw{e};$Cr9mCF$yMs#>?nZC;Ok72Kd6R~T5~$Ex0S`21`nI-D#w2_jtfR6TyC(ctH8F804?Eu5Ne@(Z!2g7lBgQJA+1UY_@++M)1-CoUVf+Aq(6pgD~i!(b~Mx>)PqK~u-H!@_wXvQ#=#bfdJ4VZe?*mGtS0_Aekio7;a}o&Wt{P&XEm4X>*>hUb&$XNy89bHSJIcvHqWV<0^)l%7RC3o4AlSP?%=ZHDK!@je*Zy!W5^BoxKd+hI$e?>>Py%d_etW7xDf2uV1Tz@f)<00&3nE{v!T$cISRVn5?z6EF@ut6<W`iC?1Q#4FT8CmGeLg4*gO>JM71h<%1mmAgqFtLK)#^Q)!!Q`;A3<Lr^PW8`Ac~k61YeoWZ4Y-L!~={c;&V;EY{wYT(miAihqpejdq-&1sWs`=IKzq^gNU2zbaW02(M9s{vOa5!=_tipmQ{TGduhr;(X+6sSS(qIFWL~9P^R<AK8XHOc#0TlRJhV2J>7a+J>E4?FI^5bNTVo7sY*uY;-8+Becjp&Ee=f<VvPV{s10L-)D>!RiNLyT2;V8&M`!0U`;TVkX3(5TIqYjl?UE4>8M1a5#%v-vEd3x@tj!{{X58KF3Tm_llGqQ)cW-*EBv-%2=du6h3LZ9lM85^6uMcY-n2PR1X#|5mi_Lp`Q8}Sa?(du5tDhAZiw#?h}KS3k4m0|UiR#@uObg3V)qHA1G!G~wssH5HzvV{h+2C#7PRE@EjglPh`r%pv}O2m`LCM4;#WAY$z0Yv(#fRjj72EO4>ut*Jfp=8L>vE!&>$$W>`z&WW(B=S{~vS=<;0)K5IqD&&`+MD`VL|W<X8XNkN8>W9t`up@)F{B`Cek7tC;WTm@gL^=0KUsu3k=)r|<2##r`f90)8q1+|~21GLOg)=|kyBuWEHER&NtC$Zw-B>r^dAQWfxc%?sUJZyx<y(M@1KV(~7%E0mxSa;1&JBy;sWV~d2E;32$iO|@=8+*P^_4Qn{vKDI~DSeFd?SEE#YygPxO^-umzjhw++JJASv4ssOr+1<?jQ?@{cl%8QMeznG{X-t>_>V<sgXF?@AXS;*gjq3vU<Nx6yS1!KT7hxulE#e~ajOrNA8g>m7soxfp0P?+7A~0@M88q>lKayH=2V%bQ-*XFn=L4-gL%E!UVMwgETiHKy3h&);LYNEi1M}!K5h9xD3+g>-pUBgZC7x+qpV~E{VcsYPwqN%=F!6E|l1Y11@uuq_Ub{SU2~W4@ny9CI4|rdAk-rEXO9pl6r~}eS?9>c82M(g&JF*<Q7KecS2<>%&m35b0$Jt!$9$r~)(=23m@P6NMXR&CXbtk12=|pLX(>zD{<#p>p|A$vS7pK#CSQjdteJ_1d<R&($Cps>B!0x%uBHth{jmx6ynDxR4O{sVX@NW~b?euL#ZkWnFgCoqd${F2a?*S%1$kT;f@9Ia;Uyw#~RvWGA%;yM65KqT&UPP&U!577Jg7*<8BP3j3S%z*a+Cg<jEmRJH)FdR!go@#3uCdaIAl``;)ov3OZ9XCDi#$gLRQh!<y=|p6{7HHPo|1UbHZ)R0#WQ}-c5VM~p#N3)0A1p}DjuoZ>CPla#r<13LG#EV;@@)J$cuOnaW<)?|FJIs)QmFS0Lk~Vulju@oCL`wM)}(N(!)w3!nOD5BHs&pq|EGJ?pSV)!`D!oyaxf|f~qwEe`2-$hg=|MQg6`=?R5V)g1m-Qmj`)_&wx(gjO-grw%ux9=yoQ4(Cta!z&zrb>L=e_^*&;&bh~!F=tD)m`W4ts#{vb+NMe{cohqe2sW)n(sM6r`LJs)<Uy%PXndA~8$}JE5L5wwx)8{5G1@pl}k`%?E!aQn`t%wS+A3V95hMFcYUmmR<jR(neteT$}c<L<<yXtypU5yC+*Ge;p^-+Up-kpiVdLf5}zN;Gx@C?O@caZ{stsdI2wIMfYR!wY*w7j3<X9TshXXTDmNUbu`<GI^bn|@ziGpKhqI$j{l$QHE))H!Jp-$Ixa9HeQf+@ZUSiHUec3%i%uhwwN`9`QHDiNJZ~Bkg=8iElIy*kazSZ(nyTDcL*L-^O=@bz%X@51v#{cTHctpE|)EkNFnZ=eKp)+-$ooak#HAcs}X2$(%I8yUI6#Yi3gE8}@#3m8=IvGa*^ES6S5yJkLYf9sM!tJ{s=Z=$+|x3L+Vo#$%`<(l9A46y+*Pp#j_qzAbuMcTL~{{<aJ%z&^+%P=Cy6tmS`*mxr2Feeq4qD_MoIHL$c;=5ZXQNP%3z`LWLwU-=Cbg2N>z)$jd0;m2L;WAu&O3Dd)d+3Zi)cF8c?88Tnsm1x8f{M2~QS3Pu8=~XC?5p&4<#AkK;vKP87?lhoHmJARrZ)F37wbTYx5B#iCXtX7M<>SH?LOL33>&*+z2>qhnQbFPKp$}X)d?*@@#@0Nw79)$9VSdhf+0dqf2l@OjSd&JoY|{D2mFkmzN7Oj}iE1_e66*#(@YOnb%QE#QZxR2H?q_Uo`4Qv;-@{GXIrMpP5u5579C|Hi+YpII5i-Lv%`o4Px+#)fVwCyBWnj_n)3JR(J~P0h6;*?t^FG58Bg-!o(4n)`KIFD<ji)ys@8|?C(k!QazTTSWzWJuspg&VVQ^YQEm_If7jFAX_2KOH*&DL9qZcsCtka&<9%E)Dt;Qa}M0=aQ(zxI3852+^(nWmF{muwOKo5@J5rvB%h?fZt>!lv5e<@409$lKl+_z&#gnk;a>J)M`47On!SjsB)Sl9vh3)IS4!kdL(Uk)@Tz_F+siP^;Oj?$7N^HdYS={!r)mfn9Ft<sRlc7#s+9FYM2Kk3ZmKNn3EpmsT+eZX<ofYyt?0g(-%ZB2Z6hU6+to%3OdDEjQK&qXdr{M&hS&5AqpnpKx51C+|fLblkEYM2<LKw|EEY!7Jhu(P8G-D5a$hvl9KKKJtGI3l#!XXB;hEKhAazss;IfPibB1;+O(3FaB0M2`V;$t{k#g_fxPsu5CjcQJ`*5bi(Ho`GSxPlTRZjF!46EzcFkFh^MEp2|Bx3p-1>fzE_s0!rss)ClKLt=T%J82nC8nT6oCZOz*a=)V;0#Ixje^O2rB1H~7IomW*V26lcdSRCU(Av%Xb5<NmQ+lH+Ptl<jy|<MT&VhJ){8rk;U$>u!Gy*2P=I8U<(h6_8OsUcVTL<#<b=<$fd&-AAM-dNqtJ83g=)doGg{Rrlrl6PuZb+V6mWKcbpk+a2-B783&iJHvU$BlIRgP;csgjf(*GY$vaBUS)aZAMnD!2B6`lGlp|xxMYB)?BX0Ed#=36RMd?!SHSahCq!TC-|^Hn-#6$zwy*ZH0qiV?`P6?gzxi(lr%=D+*TqXJGN@$evieoEG8k2P1I#No03L%JS67r{_Cnd%j;bS?cJ3j%THjvkD12NzLlQ0OSH@e4+-)?sBf5e3>wwVOd*t8H4Bt=OZS-NqQ%^jFlS|bbZ6Q2YvK(&X+~d0I`4#TYephl4+<!DWR&_-x(&@;%^bFVE#R1~9b&PtTZ;(5ROS6oJ9xGNkKGC^K#yhP-0{Uqw)^g2c`*7wtJVO7D8y9<&-wch=EwRKyGj*d9Clz-$e^TATJGeInqT;TA_%c=fAM--FTQ?(6ADU|TQhD0=Lrq6+RAscQnJqVub+vS?q|P!w*jW9J^>N_)=U314q&fP!zf=FGrMPR+ivr7;C!Pk1aQ4zRi*J!>?jd-#A&t2nbj7U&_XiZdfn};g$Xv2z<J+VXQ>WB}j3xNMvje;%6)!NOVHBu0%gC<I@v%7|-^il|Qw_*8`aV0T{(?bJrAnHj6nI7xyg60-gQAyxAY(^6Ya8sB>eEZM0Du0os);=%yQ=BO6>}f;YwAuLNBCj3HY5Tlpl;@0Wbxw97Mv_sZw@S~j{Ay7bxlDsJXh#NhH8B-n;P4dn<Ws`Vd~BjL)Bo54Q#&d$B*czF%Rk&)}F9^)d&2>|J<{mT}P)kUNmr3qU3>eFMc;X!~F?)BYbE7*L0csj~+^^tTAOP#9#H+>)canzatj%t@w1Zx!9rkmidznd2=n*qN2Er#7eo%^vRK?*h*ZeNdx_*398k~0Z}5POkb>>M9--#3rthKf}3<pV}*$hah~XqO(2<Cu@)#M<j3>}_0AAWN7)y}L$V)wNVf@kTD}>sU=B#;@d`R077Mz%@|DA(EOZdL3nSv@gZuY(RWS!t9`_s1{9q+Ky>zl<ucMxUorMV=O{DB3*-oNTyYO4|80Qut(BlYODT!jcL&f6jeqS&_x7RdGf5#OG^pX-SoxC2)qUc!`1$m49&S8PJRNMjeh_|E@(d3%M<_7!u^qvJ_-H|DZG$I_g79WGkMSdvB8O;JNFm)IGmzwF|eEVbb(2uSdLXgzjs0hvo8&ofH)e<AP80sb!5;RpN+K+k;bAQ#oNZ#J^PvGAssPDRn+UF=CF&YT}nuw-gD$*sYT>_>mPZr4w%%`2{;JmJJb9|QsV7?PphVP|XT3#7O)Q{cR-B?=pD6K0z!3yh(5;R0iWr(_+_)rmx-e%S%mk9p|4-3muTymdNQ$(8(-7rQY3@g?bB1yifx?AcmL`ZIcKhrVP1olI;mbjbn0Mz3nu-EWg=@acLPZhD6fy#OSe#X9VU0}L%1-HufIB{lGFED?6FTAhSn12KQjjdfryrgQ$J&J|;)BMS}kM(l(2Et%UgKn~YOm<|sdcVEN(*arC;y_IUh^On#N_|&%Yr7GHl?%D)G1~z%%qo3QUMyaPeiof<xj*qk(L3opyGipjwk7z#hQPzg_4YJulx2y(Ej*^`8oEshF+<gV2)6~-JEiJ2s&&3qp>g<lqqO!dm=7x5K$5}vm;Z9IF1=&pYw_YumB?oOc(lK&EB34D1AS5EBlZ|>cn{VW)b;@Qf!>auTxIMUTeaW5F~j)2c0%fX@(cG=JC{x{R48L4ZP{dex_%kCqajjy9`GSNR3D}@ky2t$Xi9K<(t;XoS{;|ibO@pJNp4(uCwsBum|}stNQ%<G7e4{>f?wzj9?Zh>Gq3{fXooTi_D!WXIoA74(rlWvw|4JAGN>Rkn2x~R*5jam+eg;dJ;*adm4PgdI?R?uZ1eHd|712anc8TB>dsrjR3Txh;*PCOcO+prz~ikV2QgETrH(LWYoJE;wq-d~ii{w;>CCFr_|TRaq)DNoqq&m|YrIv)f&H3VG%`Z11RQGI{orixe}%W?*WfvdWV~MXQr0_Wytot!xY|;WM5HP;Y7_XsI?C%kVd@(|A%2bLl=H_}jOr;3(SNc=@@KMI7$N(?QSDm8NL4w3+Pbgx^%MIn<^e$Ht-{<%Pu(X=^Ap!`2pi8k=z03_GBq{OeHQa-L2oC_Eb5^As+YQqTctXxYteXe!%f3wQ<s!+B<25}7;I1Vtf{IK4x>xSKCD%qKuxQ;3;3q2Fs1y5jxO9}?W-^I@}(^TUJ_QGXSMD|XrpXM;zt@+R-osgCS51#OMsu*N^Rx)AbkNtNOycX-a0%Nca!%*)0zJ{t@!uijgB5<4Z;y4-9_e6g;J0YpH;N*191-Yw(kQ!OYf+dk~D(c8t6!W^0a3M+ixklDaO+oJ{7zX7u9(|zT}sW1pUul>M4Xcc|Tt$nA^}3;7wxiU(vl>7jbLVRHpy>xL6MP&2LMn2la)}vlDVyTY7tAi;VlL*A*W2{Z4(ShQV%VGI2<_)FlnyqHsc+*f{gKxI_>i^I-%UYu*F&o*V1c_}>*w(rNeU!Yn4sQLJ|>s@&D=|B!!(Z<vezyy`w6Uc_QQ^4BVM>VNcR_@5efnU@*Q_y-0x^&@>SlVI6KMpULlZsatTOlXAJ!2e(MO!gtFQyhie_cyBH@TIb~)|x;wkyd?~GP`1}K7@4r>we}|aa+FP+r#cwm^FWq7Zq)oD}f<gy6_LrUDS&2(I={xdtW-oQQNUS&Q9!DM>8e21OAOLo@}qxF#md|5_hb_{WBw*_$<tz_vkOEY?^UGSoKjp8mLPp6<=ZY#K=K>`2#722NiuHI$AdQk20Ya<A`4HT;&s6P&JGAPW;j`*)ms@lh}`XWf&tE0M2VI8kEVcVfuUCSHU@G&x*4|v%1#Vp6H8gAl8VIoE>O^{0Ov~&Xi<Ve8qEGPy;i;c}RPZckv#4S5<~S3#bSE>r0?^<J}TdZQrwpVH@^)`2s#ka0b*P6XYSZhi$bwzy7e?pv^X2(YN$$L~;YuslTZyuH_yXddn8>d`KU_k6PY?_jQU_sXBWeCGNz>hLp_37`xYlFNN}xc0l19CK<!pcFEq%tqtkh7PVfG-9o=?i?p#<p1So9TXyEQYb|$_q;+cWww=>9szX{Em*S6BrO9E1xyDV&3$hP|j%7qQ?hT$a_E1km62M8D;BAUV;tCd>A~%?k7<IekGifD2VXmiid1~MET^aEy^Ns(cJU~|(DuVem@I-9;6rKM;T4KPUe`B1)23)wl4hM);Lg|f3pBucNO7NR}TI~hj)$~dOP|8Vq!=G&>-1Jwvbi>8abmQh^UFvD!#jy3BSs8Qmxf#RKDpM~RFBZjSO=wtJ4>E(sv$<op{M`EcjrBPzv(d(#=mg9sFAL-4D6v|16dOY<#pD_<HWs;L9FBw)O40e+k4e86e$ll>#zFlI^Wv-Yn*qXRaw6c1Vb9r?*Dh5kU?bszml$7z=X4Pj&d2G4m=CG(+(Ubjc0l@+hEY7|i1CjzA2iO*nGmeaT#@<6Uu9IK7Z7mtRD4W&VrEmun2fbXVakl8|9s0^DUugR6O64J`eg+-_0RmNaZ1B9V{CdsV>jL}%?X}vwRh9#?CQovng3-h3KCh@H+63Kt~6ppL9To2-qwcAo@{q^a^r-+#4M)~AURURjU#h1H+61xw$apZCPjc&Gk4a5h-g-02`z-&go<#b1YcR3+kobrPK&4*l0IT{PTsHEKIFu2zP0H?y4U!tU_Bca#`)sY7kWl!ei3#_o0*E$#bj7y{rr#&ug}TyHqOf(5{k?Uwwe*_o~h7p;X%i<;Ys#VetF(O^^)w#S;KrAhz-s$8n6jZerr6A{gE0C9ZVJ(uev`r%>FTywdBX9yd?$&H?*y2$NM(R@&;$=ejL-fBr_5j-D=sM^KGU33tGR}{qrs?OS1j{0G9f`aR"
 CHAMADA = {"fila": [], "mic": False, "falando": False, "t": 0, "mandou": 0, "fechando": False, "duvida": None, "quando": 0, "op": "", "lista": [], "resposta": 0}
 CHAMADA_CHEGOU = threading.Condition()
@@ -25339,6 +25501,7 @@ SEM_PERGUNTA |= {"chamado", "fechar_me", "desligar_de_vez", "fechar_ou_desligar"
 _FORA_DOS_SITES |= {"chamado", "fechar_me", "desligar_de_vez", "fechar_ou_desligar", "inicio_com_windows"}
 AJUDA.append(["Me chamar e me fechar", ["hey Jarvis, abre o YouTube", "ativa o chamado", "para de me ouvir por 1 hora", "você ficou surdo", "está acordando sozinho", "quais microfones você tem?", "testa o chamado", "fecha o Jarvis", "desliga de vez", "não inicia mais com o Windows"]])
 
+#@@ entender/funcoes_novas.py
 # ==================== as funções novas entram na conversa ====================
 _SO_NO_PC = {"arquivos", "usar_memoria", "memorizar", "lembrancas", "esquecer", "pdf"}
 _FUNCOES_NOVAS = _SO_NO_PC | {"chamado", "fechar_me", "desligar_de_vez", "fechar_ou_desligar", "inicio_com_windows"}
@@ -25408,6 +25571,7 @@ def frase_inteira(texto):
 def rotear_novas(texto):
     return rotear_saida(texto) or rotear_chamado(texto) or rotear_pdf(texto) or rotear_memoria(texto) or rotear_consultas(texto) or rotear_jeitos(texto) or arquivos_fortes(texto)
 
+#@@ consultas/base.py
 # ==================== consultas em serviços gratuitos ====================
 # Só leitura: nenhuma destas funções compra, vende, aposta ou recomenda investimento.
 SERVICOS = {
@@ -25700,6 +25864,7 @@ def com_aviso_de_chave(f):
 SO_CONSULTO = "Eu só consulto, senhor: não compro, não vendo e não movimento nada."
 SEM_CONSELHO = "Não recomendo investimentos, senhor. Posso mostrar o preço, a variação e o horário do dado."
 
+#@@ consultas/bolsa.py
 # ---------- bolsa: brapi.dev ----------
 # código: (nome falado, outra classe da mesma empresa, jeitos de dizer)
 _PAPEIS_B3 = {
@@ -25996,6 +26161,7 @@ def perguntar_consulta(tipo):
     CONSULTA["quando"] = time.time()
     return {"fala": {"acao": "Qual ação, senhor? Diga o nome da empresa ou o código.", "cripto": "Qual moeda, senhor?", "filme": "Qual título, senhor?", "bra": "Qual time, senhor?", "fipe": "Qual modelo, senhor?"}.get(tipo, "Qual deles, senhor?"), "cartao": None}
 
+#@@ consultas/criptomoedas.py
 # ---------- criptomoedas: CoinGecko ----------
 _CRIPTOS = {
     "bitcoin": ("Bitcoin", "BTC", r"bit ?co[ie]?[nm]s?|bitcoins|bit ?coi|btc|bitico[ie]n|bitcon"),
@@ -26182,6 +26348,7 @@ def cripto_solta(x):
         return criptos, ("ver", {"c": ",".join(ids), **({"m": "usd"} if re.search(r"\bdolar", x) else {})})
     return None
 
+#@@ consultas/brasil.py
 # ---------- dados do Brasil: BrasilAPI ----------
 _ALGARISMO = {"zero": "0", "um": "1", "uma": "1", "dois": "2", "duas": "2", "tres": "3", "quatro": "4", "cinco": "5", "seis": "6", "meia": "6", "sete": "7", "oito": "8", "nove": "9"}
 
@@ -26545,6 +26712,7 @@ def continuar_brasil(n):
             return feriados_br, ("lista", {"uf": uf, "ano": CONSULTA["alvo"][0] if CONSULTA["alvo"] else date.today().year})
     return None
 
+#@@ consultas/fipe.py
 # ---------- tabela FIPE: BrasilAPI ----------
 _CARROS = {
     "chevrolet": r"onix|prisma|celta|corsa|cruze|tracker|spin|cobalt|agile|montana|s ?10|astra|vectra|meriva|zafira|classic|captiva|trailblazer|equinox|camaro|kadett|monza|opala|silverado|blazer|omega",
@@ -26749,6 +26917,7 @@ def continuar_fipe(n):
         return consultar_fipe, ({k: v for k, v in dict(o, t=o["t"].split()[0] + " " + " ".join(palavras)).items() if k != "exato"},)
     return None
 
+#@@ consultas/filmes_e_series.py
 # ---------- filmes e séries: TMDB ----------
 AVISO_TMDB = "This product uses the TMDB API but is not endorsed or certified by TMDB."
 _E_FILME, _E_SERIE = r"filmes?|filminho|longas?|longa metragem|documentari\w+", r"series?|seriados?|serie de tv|novelas?|animes?|miniss?eries?|doramas?|desenhos? animados?"
@@ -27154,6 +27323,7 @@ def continuar_filmes(n):
         return _com_titulo(op, m["t"], _tipo_dito(n))
     return None
 
+#@@ consultas/brasileirao.py
 # ---------- Brasileirão: football-data.org ----------
 # chave: (nome falado, pedaço do nome no serviço, jeitos fortes, jeitos que também são outra coisa)
 _TIMES = {
@@ -27493,6 +27663,7 @@ def continuar_futebol(n):
         return (brasileirao, (op, dict(o, time=par))) if par else (perguntar_consulta, ("bra",))
     return None
 
+#@@ consultas/avisos_graficos_e_onde_assistir.py
 # ==================== avisos de preço, gráfico de ações, lembrete de jogos e onde assistir ====================
 _PEDE_AVISO = r"avis\w*|alert\w*|notific\w*|lembr\w*|me (?:fal[ae]r?|di[zg]\w*|cont[ae]r?|cham[ae]r?)|cham[ae] eu|d[ae] um (?:toque|grito|alo|sinal|berro|salve|oi)|alarmes?|sinaliz\w*|quero saber|saber (?:quando|se)|de olho|fica(?:r)? (?:de olho|atento)|esquec\w*|monitor\w*|acompanh\w*"
 _CANCELA_AVISO = r"^(?:(?:pode |jarvis |por favor )*)(?:par[ae] com (?:os|as|o)|nao (?:me )?(?:avis\w*|lembr\w*|alert\w*)\b.*\bmais|cancel\w*|apag\w*|tir[ae]\w*|remov\w*|exclu\w*|desativ\w*|deslig\w*|par[ae] de (?:me )?(?:avis\w*|lembr\w*|alert\w*|notific\w*)|nao (?:quero mais|precisa mais|quero|precisa)|chega de|esquece)\b"
@@ -27995,6 +28166,7 @@ def rotear_jeitos(texto):
                 _JA_VENDO.jeito = False
     return None
 
+#@@ consultas/na_conversa.py
 # ---------- as consultas entram na conversa ----------
 _CONSULTAS = {"acoes", "criptos", "consultar_cep", "consultar_cnpj", "feriados_br", "consultar_ddd", "consultar_fipe", "consultar_livro", "consultar_taxa", "filmes", "brasileirao", "perguntar_consulta", "avisar_preco", "avisar_jogos", "grafico_acao", "sem_grafico"}
 _FUNCOES_NOVAS |= _CONSULTAS
@@ -28004,6 +28176,7 @@ _FORA_DOS_SITES |= _CONSULTAS
 PUBLICAS |= {"acoes", "criptos", "feriados_br", "consultar_taxa", "brasileirao", "grafico_acao", "sem_grafico"}  # o texto do TMDB não vai para o Gemini
 _ROTAS_CONSULTA, _CONTINUA_CONSULTA = [rotear_aviso_preco, rotear_aviso_jogo, rotear_onde, rotear_grafico, rotear_brasil, rotear_fipe, rotear_cripto, rotear_acoes, rotear_futebol, rotear_filmes], {"acao": continuar_acoes, "cripto": continuar_cripto, "feriado": continuar_brasil, "ddd": continuar_brasil, "taxa": continuar_brasil, "cep": continuar_brasil, "cnpj": continuar_brasil, "livro": continuar_brasil, "fipe": continuar_fipe, "filme": continuar_filmes, "bra": continuar_futebol, "preco": continuar_preco, "grafico": continuar_grafico, "aviso_time": continuar_aviso_time}
 
+#@@ jogos/downloads.py
 # ==================== downloads dos launchers de jogos ====================
 # Esta parte só olha. Quem baixa, pausa e cancela é a parte da Steam, mais abaixo.
 LAUNCHERS = {
@@ -28633,6 +28806,7 @@ def rotear_olhar(texto):
 FLUXOS |= {ver_downloads, olhar_programa}
 SEM_PERGUNTA |= {"ver_downloads", "olhar_programa"}
 
+#@@ celular/ver_a_tela_do_pc.py
 # ==================== a tela do PC na página do celular ====================
 # Só para olhar: daqui não sai nenhum clique. Nada é gravado, e a imagem só vai para o celular que tem a chave.
 FAZENDO = {"pedido": "", "fala": "", "quando": 0.0, "agora": False}
@@ -29658,6 +29832,7 @@ def _transmitir_geral(n):
         return "estado"
     return "abrir" if _T_COMECA.search(n) else None
 
+#@@ olhos/ler_qr_code.py
 # ==================== ler QR Codes numa imagem ====================
 # Escrito aqui mesmo, sem biblioteca: acha os três quadrados dos cantos, endireita, confere e corrige.
 _QR_BLOCOS = [tuple(map(int, b.split("."))) for b in "1.7 1.10 1.13 1.17 1.10 1.16 1.22 1.28 1.15 1.26 2.18 2.22 1.20 2.18 2.26 4.16 1.26 2.24 4.18 4.22 2.18 4.16 4.24 4.28 2.20 4.18 6.18 5.26 2.24 4.22 6.22 6.26 2.30 5.22 8.20 8.24 4.18 5.26 8.24 8.28 4.20 5.30 8.28 11.24 4.24 8.22 10.26 11.28 4.26 9.22 12.24 16.22 4.30 9.24 16.20 16.24 6.22 10.24 12.30 18.24 6.24 10.28 17.24 16.30 6.28 11.28 16.28 19.28 6.30 13.26 18.28 21.28 7.28 14.26 21.26 25.26 8.28 16.26 20.30 25.28 8.28 17.26 23.28 25.30 9.28 17.28 23.30 34.24 9.30 18.28 25.30 30.30 10.30 20.28 27.30 32.30 12.26 21.28 29.30 35.30 12.28 23.28 34.28 37.30 12.30 25.28 34.30 40.30 13.30 26.28 35.30 42.30 14.30 28.28 38.30 45.30 15.30 29.28 40.30 48.30 16.30 31.28 43.30 51.30 17.30 33.28 45.30 54.30 18.30 35.28 48.30 57.30 19.30 37.28 51.30 60.30 19.30 38.28 53.30 63.30 20.30 40.28 56.30 66.30 21.30 43.28 59.30 70.30 22.30 45.28 62.30 74.30 24.30 47.28 65.30 77.30 25.30 49.28 68.30 81.30".split()]  # por versão, L M Q H: (blocos, códigos de correção em cada um)
@@ -30059,6 +30234,7 @@ def ler_qr(cinza, L, A, prazo=6.0):
                     varre(metade.translate(bytes((v < corte) ^ inverso for v in range(256))), l, a, 2, 2)
     return achados
 
+#@@ olhos/entender_a_tela.py
 # ==================== os olhos: entender tudo o que está na imagem da tela ====================
 # A foto fica na memória, vai só para a IA deste computador e some depois. Janelas de banco e de senha saem cobertas.
 _IA_COM_OLHOS = ("qwen3.5:4b", "qwen3.5:9b", "qwen3-vl:4b", "qwen3-vl:4b-instruct", "qwen3-vl:8b", "qwen3.5:2b", "qwen3-vl:2b")  # as que sabem dizer ONDE algo está
@@ -30797,6 +30973,565 @@ _SO_NO_PC |= {"ver_tela", "contar_qr", "abrir_qr", "copiar_qr", "copiar_da_tela"
 SEM_PERGUNTA |= {"abrir_qr", "contar_qr", "copiar_qr", "copiar_da_tela", "clicar_no_video", "desistir_do_visto"}
 AJUDA.append(["Entender a tela", ["o que você está vendo?", "tem um QR Code na tela?", "quero ir para esse link", "clique no vídeo do gato", "clique na miniatura do segundo vídeo", "copie o texto da imagem", "o que está escrito nessa imagem?", "quantas pessoas tem nessa foto?"]])
 
+#@@ olhos/omniparser.py
+# ==================== reconhecer botões pelo desenho: OmniParser, neste computador ====================
+# O OmniParser (Microsoft, MIT) marca o que parece clicável na foto. Uma segunda rede, treinada para o Jarvis, diz qual é o desenho.
+# A foto vai da memória direto para um processo daqui e some depois: não vira arquivo e não sai do computador.
+BOTOES_PACOTES = ("numpy", "onnxruntime", "opencv-python-headless")
+BOTOES_MODELOS = {"omniparser.onnx": "c618fe9014e519372c01263055cc7bce09192834f17aed1d75b9daf8327d72cd", "icones.onnx": "876c2f964c66b5f830ac2c7d0ca1ebab3d2edce38cc53960489122344c60b265"}  # arquivo: assinatura
+BOTOES_SERVO = r'''
+import sys, json, os
+cfg = json.loads(sys.argv[1])
+if cfg.get("pacotes"):
+    sys.path.insert(0, cfg["pacotes"])
+fora = os.fdopen(os.dup(1), "w", encoding="ascii", buffering=1)
+sys.stdout = sys.stderr
+import numpy as np, cv2, onnxruntime as ort
+op = ort.SessionOptions()
+op.intra_op_num_threads, op.log_severity_level = cfg["nucleos"], 3
+acha = ort.InferenceSession(os.path.join(cfg["modelos"], "omniparser.onnx"), op, providers=["CPUExecutionProvider"])
+nomeia = ort.InferenceSession(os.path.join(cfg["modelos"], "icones.onnx"), op, providers=["CPUExecutionProvider"])
+LADO, CORTE = cfg.get("lado", 1280), .03
+def area(b):
+    return (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+def comum(a, B):
+    return np.clip(np.minimum(a[2], B[:, 2]) - np.maximum(a[0], B[:, 0]), 0, None) * np.clip(np.minimum(a[3], B[:, 3]) - np.maximum(a[1], B[:, 1]), 0, None)
+def omniparser(im):
+    H, W = im.shape[:2]
+    e = min(1.0, LADO / max(W, H))
+    w, h = max(1, round(W * e)), max(1, round(H * e))
+    L, A = -(-w // 32) * 32, -(-h // 32) * 32
+    q = np.full((A, L, 3), 114, np.uint8)
+    q[:h, :w] = cv2.resize(im, (w, h), interpolation=cv2.INTER_AREA) if e < 1 else im
+    y = acha.run(None, {"x": (q.transpose(2, 0, 1)[None] / 255).astype("float32")})[0][0]
+    c = np.concatenate([(np.stack(np.meshgrid(np.arange(L // s), np.arange(A // s)), -1).reshape(-1, 2) + .5) * s for s in (8, 16, 32)])
+    vale = y[:, 0] > CORTE
+    y, c = y[vale], c[vale]
+    b = np.concatenate((c - y[:, 1:3], c + y[:, 3:5]), 1) / e
+    b[:, [0, 2]], b[:, [1, 3]] = b[:, [0, 2]].clip(0, W), b[:, [1, 3]].clip(0, H)
+    n, fica, ordem, tam = y[:, 0], [], y[:, 0].argsort()[::-1], area(b)
+    while len(ordem) and len(fica) < 400:
+        i, ordem = ordem[0], ordem[1:]
+        fica.append(i)
+        u = comum(b[i], b[ordem])
+        ordem = ordem[u / (tam[i] + tam[ordem] - u + 1e-6) < .5]
+    return b[fica], n[fica]
+def soltos(im):
+    """O que o OmniParser deixa passar: desenhos pequenos que se destacam do fundo."""
+    H, W = im.shape[:2]
+    fundo = cv2.medianBlur(cv2.resize(im, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA), 31)
+    fundo = cv2.resize(fundo, (W, H))
+    saida, vistos = [], set()
+    cinza = lambda a: cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+    longe, g = cv2.absdiff(im, fundo), cinza(im)
+    borda = cv2.morphologyEx(g, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    claro, cor = cv2.absdiff(g, cinza(fundo)) > 26, longe.max(2) > 90  # a cor conta: um coração vermelho no cinza escuro some em preto e branco
+    for m in ((claro | cor).astype(np.uint8), (borda > 34).astype(np.uint8)):
+        for d in (3, 6):
+            for a, b, w, h, _ in cv2.connectedComponentsWithStats(cv2.dilate(m, np.ones((d, d), np.uint8)), connectivity=8)[2][1:]:
+                a, b, w, h = a + d // 2, b + d // 2, w - d + 1, h - d + 1
+                chave = (round(a / 4), round(b / 4), round((a + w) / 4), round((b + h) / 4))
+                if 9 <= max(w, h) <= 76 and min(w, h) >= 2 and w <= h * 6 and h <= w * 6 and chave not in vistos:
+                    vistos.add(chave)
+                    saida.append((a, b, a + w, b + h))
+    return np.array(saida[:1500], float).reshape(-1, 4)
+def recortes(im, C):
+    H, W = im.shape[:2]
+    saida, dono = [], []
+    def tom(r):
+        """Preto e branco; se o desenho só aparece pela cor, usa a cor em que ele aparece mais."""
+        g = cv2.cvtColor(r, cv2.COLOR_RGB2GRAY)
+        d = r.reshape(-1, 3).std(0)
+        return r[:, :, int(d.argmax())] if d.max() > 1.8 * g.std() + 4 else g
+    for n, (x0, y0, x1, y1) in enumerate(C):
+        w, h, cx, cy = x1 - x0, y1 - y0, (x0 + x1) / 2, (y0 + y1) / 2
+        if w > h * 1.7:  # desenho com texto do lado
+            partes = [(x0 + h * .5, cy, h), (x0 + h * .55, cy, h * .8), (cx, cy, w * 1.1)]
+        elif h > w * 1.7:  # texto embaixo
+            partes = [(cx, y0 + w * .5, w), (cx, cy, h * 1.1)]
+        else:
+            m = max(w, h)
+            partes = [(cx, cy, m * f) for f in (1.08, 1.3, .8 if m > 26 else 1.55)]
+        for cx, cy, l in partes:
+            l = max(l, 10)
+            a, b = cx - l / 2, cy - l / 2
+            if l > 72:
+                r = im[max(0, int(b)):max(1, int(min(H, b + l))), max(0, int(a)):max(1, int(min(W, a + l)))]
+                saida.append(tom(cv2.resize(r, (48, 48), interpolation=cv2.INTER_AREA)) if r.size else np.zeros((48, 48), np.uint8))
+            else:
+                saida.append(tom(cv2.warpAffine(im, np.array([[48 / l, 0, -a * 48 / l], [0, 48 / l, -b * 48 / l]], np.float32), (48, 48), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)))
+            dono.append(n)
+    return np.array(saida), np.array(dono)
+def olhar(im):
+    D, n = omniparser(im)
+    S = soltos(im)
+    if len(D) and len(S):
+        u = np.array([(lambda i: (i / (area(D) + (b[2] - b[0]) * (b[3] - b[1]) - i)).max())(comum(b, D)) for b in S])
+        S = S[u <= .75]
+    C, n = np.concatenate((D, S)), np.concatenate((n, np.zeros(len(S))))
+    if not len(C):
+        return C, n, np.zeros((0, cfg["quantos"]))
+    R, dono = recortes(im, C)
+    x = R[:, None].astype("float32") / 255
+    x = x - x.mean((2, 3), keepdims=True)
+    x = x / (x.std((2, 3), keepdims=True) + .03)
+    p = np.concatenate([nomeia.run(None, {"x": x[i:i + 256]})[0] for i in range(0, len(x), 256)])
+    P = np.zeros((len(C), p.shape[1]))
+    np.add.at(P, dono, p)
+    return C, n, P / np.bincount(dono, minlength=len(C))[:, None]
+def melhores(C, n, f, quantos=8, corte=.05):
+    """Do melhor ao pior, um por desenho."""
+    saida, usados = [], np.zeros((0, 4))
+    for i in f.argsort()[::-1]:
+        if f[i] < corte or len(saida) >= quantos:
+            break
+        b = C[i]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if len(usados):
+            ux, uy = (usados[:, 0] + usados[:, 2]) / 2, (usados[:, 1] + usados[:, 3]) / 2
+            if (((usados[:, 0] <= cx) & (cx <= usados[:, 2]) & (usados[:, 1] <= cy) & (cy <= usados[:, 3])) | ((b[0] <= ux) & (ux <= b[2]) & (b[1] <= uy) & (uy <= b[3]))).any():
+                continue
+        usados = np.concatenate((usados, b[None]))
+        saida.append([round(float(v), 1) for v in b] + [round(float(f[i]), 4), i])
+    return saida
+fora.write(json.dumps({"ok": True}) + "\n")
+entrada = sys.stdin.buffer
+while True:
+    linha = entrada.readline()
+    if not linha:
+        break
+    d = json.loads(linha)
+    cru = entrada.read(d["n"])
+    try:
+        im = np.frombuffer(cru, np.uint8).reshape(d["altura"], d["passo"])[:, :d["largura"] * 4].reshape(d["altura"], d["largura"], 4)
+        x, y, w, h = d["area"]
+        im = np.ascontiguousarray(im[max(0, y):y + h, max(0, x):x + w, 2::-1])
+        C, n, P = olhar(im)
+        peso = 1 + .25 * (n > CORTE) + .25 * np.minimum(n, .4) / .4
+        r = {"grupos": [melhores(C, n, P[:, ks].max(1) * peso) if len(C) else [] for ks in d["grupos"]]}
+        for g in r["grupos"]:
+            for c in g:
+                i = c.pop()
+                c.append(int(P[i, 1:].argmax()) + 1)
+        if d.get("tudo") and len(C):
+            f = P[:, 1:].max(1)
+            r["tudo"] = [c[:-1] + [int(P[c[-1], 1:].argmax()) + 1] for c in melhores(C, n, f, 80, .6)]
+    except Exception as e:
+        r = {"erro": repr(e)[:300]}
+    fora.write(json.dumps(dict(r, id=d["id"])) + "\n")
+'''
+
+# desenho: como ele aparece escrito para o senhor. A ordem é a mesma da rede treinada.
+_NOME_ICONE = {"abrir_fora": "abrir em outra janela", "adicionar_pessoa": "adicionar pessoa", "ajuda": "interrogação, ajuda", "ajustes": "controles de ajuste", "aleatorio": "ordem aleatória", "alerta": "aviso", "alfinete": "alfinete, fixar", "arquivo": "arquivo", "atualizar": "atualizar", "aviao": "aviãozinho, enviar", "baixar": "baixar", "balao": "balão de conversa", "bandeira": "bandeira, denunciar", "bateria": "bateria", "bluetooth": "Bluetooth", "brilhos": "brilhos", "cadeado": "cadeado", "cadeado_aberto": "cadeado aberto", "calendario": "calendário", "camera": "câmera", "carrinho": "carrinho de compras", "carta": "envelope, e-mail", "cartao": "cartão, pagamento", "casa": "casinha, início", "celular": "celular", "certo": "certo, confirmar", "certo_circulo": "certo, confirmar", "chave": "chave", "clipe": "clipe, anexar", "codigo": "código", "colar": "colar", "compartilhar": "compartilhar", "computador": "computador", "configuracoes": "engrenagem, configurações", "controle": "controle de jogo", "copiar": "copiar", "coracao": "coração", "curtir": "joinha, curtir", "desfazer": "desfazer", "emoji": "carinha, emoji", "energia": "botão de desligar, encerrar", "entrar": "entrar", "enviar_arquivo": "enviar arquivo", "escudo": "escudo, segurança", "estrela": "estrela, favorito", "etiqueta": "etiqueta", "faixa_anterior": "anterior", "fechar": "X, fechar", "filmadora": "câmera de vídeo", "filmadora_cortada": "câmera desligada", "filtro": "filtro", "fone": "fone de ouvido", "globo": "globo", "grade": "quadradinhos, aplicativos", "grafico": "gráfico", "grupo": "grupo de pessoas", "historico": "histórico", "imagem": "imagem", "impressora": "impressora", "informacao": "informações", "inseto": "inseto", "janela_flutuante": "janela flutuante", "lapis": "lápis, editar", "legenda": "legendas", "link": "link", "lista": "lista", "livro": "livro", "lixeira": "lixeira, apagar", "local": "localização", "loja": "loja", "lua": "lua, modo escuro", "lupa": "lupa, pesquisar", "mais": "sinal de mais", "marcador": "marcador", "menos": "sinal de menos", "menu": "três risquinhos, menu", "microfone": "microfone", "microfone_cortado": "microfone mudo", "musica": "nota musical", "nao_curtir": "não curtir", "nuvem": "nuvem", "olho": "olho, mostrar", "olho_cortado": "olho cortado, esconder", "ordenar": "ordenar", "parar": "parar", "pasta": "pasta", "pausar": "pausa", "ponta_baixo": "seta para baixo", "ponta_cima": "seta para cima", "ponta_direita": "seta para a direita", "ponta_esquerda": "seta para a esquerda", "presente": "presente", "proxima_faixa": "próxima", "quebra_cabeca": "quebra-cabeça, extensões", "raio": "raio", "recortar": "tesoura, recortar", "refazer": "refazer", "relogio": "relógio", "repetir": "repetir", "robo": "robô", "sacola": "sacola", "sair": "sair da conta", "sair_tela_cheia": "sair da tela cheia", "salvar": "disquete, salvar", "sem_som": "sem som", "seta_baixo": "seta para baixo", "seta_cima": "seta para cima", "seta_direita": "seta para a direita", "seta_esquerda": "seta para a esquerda", "sino": "sininho, notificações", "sino_cortado": "sininho desligado", "sol": "sol, modo claro", "som": "som", "tela_cheia": "tela cheia", "telefone": "telefone, ligar", "telefone_desligar": "desligar a chamada", "terminal": "terminal", "tocar": "play", "transmitir": "transmitir", "tres_pontos": "três pontinhos", "tres_pontos_em_pe": "três pontinhos", "trofeu": "troféu", "usuario": "pessoa, perfil", "varinha": "varinha mágica", "wifi": "Wi-Fi"}
+_ICONES = ["outro"] + list(_NOME_ICONE)
+# "desenho principal +parecidos": jeitos de pedir. Os parecidos só valem quando o principal não está na tela.
+_FALA_ICONE = [(k.split(" +")[0].split(), k.split(" +")[1].split() if " +" in k else [], re.compile(v)) for k, v in {
+    "configuracoes +ajustes": r"engrenagem|engrenagenzinha|configuracoes|configuracao|configs?|definicoes|opcoes|preferencias|settings|catraca|roda dentada",
+    "configuracoes ajustes": r"(?:botao de )?ajustes?",
+    "ajustes +configuracoes": r"controles deslizantes|equalizador|reguladores?|barrinhas de ajuste|sliders?",
+    "lixeira": r"lixeir\w+|lixo|lata de lixo|cesto de lixo|excluir|apagar|deletar|delete|remover",
+    "lupa": r"lupa|lupinha|pesquisar?|busca|buscar|procurar|search",
+    "casa": r"casa|casinha|inicio|home|pagina inicial|tela inicial",
+    "fechar": r"x|xis|xizinho|fechar|cruz de fechar|close",
+    "mais": r"mais|sinal de mais|maisinho|adicionar|acrescentar|criar|novo|nova|cruzinha|plus|add",
+    "menos": r"menos|sinal de menos|tracinho|diminuir",
+    "menu +lista": r"(?:tres |3 )?(?:risquinhos|riscos|tracinhos|tracos|linhas|barrinhas|barras|listras)|menu|menu (?:hamburguer|lateral|principal)|hamburguer|sanduiche",
+    "lista +menu": r"lista|listinha|ver em lista|topicos|marcadores",
+    "tres_pontos tres_pontos_em_pe": r"(?:os |as )?(?:tres |3 )?(?:pontinhos|pontos|bolinhas)|reticencias|mais opcoes|ver mais|outras opcoes",
+    "tres_pontos": r"(?:tres |3 )?(?:pontinhos|pontos|bolinhas) (?:deitad\w+|na horizontal|horizontais|do lado)",
+    "tres_pontos_em_pe": r"(?:tres |3 )?(?:pontinhos|pontos|bolinhas) (?:em pe|na vertical|verticais|de pe|um em cima do outro)",
+    "seta_esquerda ponta_esquerda +desfazer faixa_anterior": r"(?:seta|setinha|flecha|flechinha)(?: (?:para|pra|pro|da|de|a))?(?: (?:a|o|lado))? ?(?:esquerd[ao]|tras)|(?:set(?:a|inha) |flecha )?(?:de |para |pra )?voltar?|anterior|retornar|back",
+    "seta_direita ponta_direita +proxima_faixa refazer": r"(?:seta|setinha|flecha|flechinha)(?: (?:para|pra|pro|da|de|a))?(?: (?:a|o|lado))? ?(?:direit[ao]|frente)|(?:set(?:a|inha) |flecha )?(?:de |para |pra )?avancar?|proxim[ao]|ir para frente|next",
+    "seta_cima ponta_cima +enviar_arquivo": r"(?:seta|setinha|flecha|flechinha) (?:para |pra |de )?cima|subir",
+    "seta_baixo ponta_baixo +baixar": r"(?:seta|setinha|flecha|flechinha) (?:para |pra |de )?baixo|descer|abrir lista|mostrar mais|expandir",
+    "atualizar +repetir refazer": r"atualizar?|recarregar|refresh|reload|seta (?:girando|redonda|circular|em circulo|que gira)|setas? girando|f5|sincronizar",
+    "desfazer +seta_esquerda": r"(?:set(?:a|inha) (?:de|que) )?desfa(?:z|zer?)|ctrl z|undo",
+    "refazer +seta_direita": r"(?:set(?:a|inha) (?:de|que) )?refa(?:z|zer?)|redo",
+    "baixar +seta_baixo": r"baixar|download|fazer (?:o )?download|baixar arquivo",
+    "enviar_arquivo +compartilhar seta_cima": r"upload|fazer (?:o )?upload|carregar arquivo|enviar arquivo|subir arquivo|mandar arquivo|apresentar(?: a)?(?: tela)?",
+    "compartilhar +enviar_arquivo abrir_fora refazer": r"compartilha(?:r|mento)|share|tres bolinhas ligadas",
+    "salvar +marcador baixar": r"disquete|disquetinho|salvar|gravar|guardar|save",
+    "copiar": r"copiar?|copia|duas folhas|dois papeis|duplicar|copy|clonar",
+    "colar": r"colar|prancheta|area de transferencia|paste",
+    "recortar": r"tesoura|tesourinha|recortar|cortar|cut",
+    "lapis": r"lapis|lapisinho|caneta|canetinha|editar|escrever|renomear|edit|pencil",
+    "link": r"link|corrente|correntinha|elo|inserir link|copiar link|url",
+    "abrir_fora": r"(?:quadrado|caixa) com (?:a |uma )?seta (?:saindo|para fora|pra fora)|abrir (?:fora|em (?:outra|nova) (?:aba|janela|guia))|quadrado com (?:a )?seta|link externo|abrir em nova guia",
+    "pasta": r"pasta|pastinha|diretorio|folder|abrir pasta|nova pasta",
+    "arquivo": r"arquivo|folha|folhinha|documento|papel|pagina|novo arquivo",
+    "imagem": r"imagem|foto|fotos|figura|galeria|quadro|inserir imagem|paisagem|montanhas?|montanhinha",
+    "camera +filmadora": r"camera|camera (?:de )?foto\w*|maquina fotografica|tirar foto|fotografar",
+    "filmadora +camera": r"filmadora|camera (?:de )?video|video ?chamada|chamada de video|video|ligar (?:a )?camera",
+    "filmadora_cortada +filmadora": r"camera (?:cortada|desligada|riscada)|filmadora (?:cortada|desligada|riscada)|desligar (?:a )?camera",
+    "microfone": r"microfone|mic|microfoninho|falar|gravar (?:audio|voz)|audio|pesquisa por voz",
+    "microfone_cortado +microfone": r"microfone (?:cortado|mudo|desligado|riscado)|(?:desligar|mutar|silenciar) (?:o )?microfone|mutar",
+    "som +sem_som": r"som|volume|alto falante|altofalante|caixinha de som|caixa de som|speaker",
+    "sem_som +som": r"(?:som|volume|alto ?falante) (?:cortado|mudo|desligado|riscado)|mudo|sem som|tirar (?:o )?som|silenciar|mute",
+    "fone": r"fone|fones|fone de ouvido|headset|headphone|suporte",
+    "tocar": r"play|tocar|reproduzir|dar play|triangulo|triangulinho|iniciar|assistir|executar|rodar",
+    "pausar": r"pause|pausa|pausar|dois (?:tracinhos|risquinhos|palitinhos|pauzinhos)",
+    "parar": r"parar?|stop|quadradinho|quadrado|interromper",
+    "proxima_faixa +seta_direita ponta_direita": r"(?:proxim[ao]|pular|passar|avancar) (?:a )?(?:musica|faixa|video|episodio)|pular|passar",
+    "faixa_anterior +seta_esquerda ponta_esquerda": r"(?:musica|faixa|video|episodio) anterior|voltar (?:a )?(?:musica|faixa|video)",
+    "aleatorio": r"aleatorio|embaralhar|shuffle|ordem aleatoria|modo aleatorio|setas (?:cruzadas|trancadas|embaralhadas)",
+    "repetir +atualizar": r"repetir|repeat|repeticao|loop|tocar de novo",
+    "tela_cheia": r"tela cheia|tela inteira|full ?screen|ampliar|maximizar|expandir a tela",
+    "sair_tela_cheia": r"sair da tela (?:cheia|inteira)|(?:tirar|fechar) (?:da |a )?tela cheia|reduzir|encolher",
+    "usuario": r"usuario|pessoa|pessoinha|bonequinho|boneco|perfil|minha conta|conta|avatar|login",
+    "grupo +usuario": r"grupo|pessoas|amigos|turma|participantes|equipe|comunidade|contatos|bonequinhos|duas pessoas",
+    "adicionar_pessoa": r"(?:pessoa|boneco|bonequinho|usuario|perfil)\w* com (?:o |um )?(?:sinal de )?mais|adicionar (?:amigo|pessoa|usuario|contato|alguem)|nov[ao] (?:amigo|contato)|pessoa com (?:um )?mais|convidar|seguir",
+    "sino": r"sino|sininho|campainha|notificacao|notificacoes|avisos|alertas",
+    "sino_cortado +sino": r"(?:sino|sininho) (?:cortado|riscado|desligado)|(?:silenciar|desligar) (?:as )?notificacoes",
+    "estrela": r"estrela|estrelinha|favoritos?|favoritar|avaliar|avaliacao",
+    "coracao": r"coracao|coracaozinho|amei|amar|lista de desejos|desejos",
+    "curtir +coracao": r"curtir|curtida|joinha|like|gostei|polegar(?: para cima| pra cima)?|dedao(?: pra cima| para cima)?|dar like",
+    "nao_curtir": r"nao (?:curtir|gostei)|descurtir|dislike|deslike|(?:polegar|dedao|joinha) (?:para|pra) baixo",
+    "marcador +salvar": r"marcador|marca pagina|marcapagina|bookmark|fitinha|salvar (?:para|pra) depois|salvos",
+    "cadeado +cadeado_aberto": r"cadeado|cadeadinho|trancar|bloquear|privado|privacidade|lock",
+    "cadeado_aberto +cadeado": r"cadeado aberto|destrancar|desbloquear|unlock",
+    "chave": r"chave|chavinha|senhas?",
+    "olho": r"olho|olhinho|ver|visualizar|mostrar|mostrar senha|espiar|visualizacao",
+    "olho_cortado +olho": r"olh\w+ (?:cortado|riscado|fechado)|esconder|ocultar|esconder senha",
+    "informacao": r"informacao|informacoes|info|sobre|letra i|i(?: dentro)?(?: d[eo])?(?: um)? circulo|izinho|detalhes",
+    "ajuda": r"ajuda|interrogacao|ponto de interrogacao|duvida|help|suporte ao cliente",
+    "alerta": r"alerta|aviso|atencao|perigo|exclamacao|ponto de exclamacao|triangulo (?:com|de) (?:exclamacao|aviso|alerta)|warning|erro",
+    "certo certo_circulo": r"certo|certinho|check|visto|confirmar|concluir|concluido|feito|ok|pronto|aprovar|vezinho",
+    "certo_circulo +certo": r"(?:certo|certinho|check|visto) (?:n[ou]m? |dentro d[eo] (?:um )?)?circulo",
+    "relogio +historico": r"relogio|reloginho|hora|horario|tempo|assistir mais tarde|ver mais tarde",
+    "historico +relogio": r"historico|relog\w+ com (?:a |uma )?set\w+|relogio (?:com seta|voltando|para tras)|recentes|vistos recentemente",
+    "calendario": r"calendario|agenda|data|datas|eventos?|folhinha de calendario",
+    "carta": r"carta|cartinha|envelope|e ?mail|correio|caixa de entrada|gmail",
+    "aviao +seta_cima seta_direita": r"aviao|aviaozinho|aviaozinho de papel|aviao de papel|enviar|mandar|envio|send|enviar mensagem|mandar mensagem",
+    "balao +carta": r"balao|balaozinho|balao de (?:fala|conversa)|mensagem|mensagens|chat|conversa|conversas|comentar|comentarios?|bate papo",
+    "telefone +celular": r"telefone|telefoninho|ligar|ligacao|chamada|chamada de voz|ligacao de voz|fazer (?:uma )?(?:ligacao|chamada)",
+    "telefone_desligar +telefone": r"desligar (?:a )?(?:chamada|ligacao|telefone)|encerrar (?:a )?(?:chamada|ligacao)|telefone (?:vermelho|deitado)|sair da (?:chamada|ligacao|reuniao)",
+    "carrinho +sacola": r"carrinho|carrinho de compras|meu carrinho|cart",
+    "sacola +carrinho": r"sacola|sacolinha|bolsa|sacola de compras",
+    "etiqueta": r"etiqueta|etiquetinha|tag|preco|cupom|cupons|tags",
+    "presente": r"presente|presentinho|caixa de presente|gift|caixa com laco|lacinho|ofertas",
+    "cartao": r"cartao|cartao de credito|cartaozinho|pagamento",
+    "local": r"local|localizacao|mapa|pino|pininho|gota|endereco|onde estou|lugar|gps",
+    "globo": r"globo|globinho|mundo|idioma|idiomas|lingua|planeta|internet|site|traduzir",
+    "filtro": r"filtro|filtros|filtrar|funil|funilzinho",
+    "ordenar": r"ordenar|setas? (?:de|que) ordena\w*|sobe e desce|ordem|classificar|setas (?:para|pra) cima e (?:para|pra )?baixo|sort",
+    "grade": r"grade|quadradinhos|quadradinho de apps|aplicativos|apps|blocos|ver em grade|nove pontinhos|grid|mosaico",
+    "impressora": r"impressora|imprimir|print",
+    "energia": r"desligar|ligar e desligar|botao de ligar|energia|power|botao de desligar|liga e desliga",
+    "sair": r"sair|logout|sair da conta|deslogar|porta|portinha|encerrar sessao|exit",
+    "entrar +sair": r"entrar|fazer login|logar|sign in|acessar",
+    "lua": r"lua|luazinha|modo escuro|tema escuro|modo noturno|dark mode|nao perturbe|modo noite",
+    "sol": r"sol|solzinho|brilho|modo claro|tema claro|claridade",
+    "raio": r"raio|raiozinho|relampago|flash|turbo|trovao|energia eletrica",
+    "escudo": r"escudo|escudinho|seguranca|protecao|defender|antivirus",
+    "computador": r"computador|monitor|tela|pc|desktop|televisao|tv",
+    "celular +telefone": r"celular|smartphone|aparelho|celularzinho|dispositivo|iphone",
+    "controle": r"controle|controlinho|joystick|gamepad|jogos?|videogame|controle de video ?game",
+    "musica": r"musica|nota|notinha|nota musical|notinha de musica|musicas|notas musicais",
+    "codigo": r"codigo|codigos|programar|sinal de maior e menor|menor e maior|html|script",
+    "terminal": r"terminal|console|prompt|linha de comando|cmd|tela preta",
+    "nuvem": r"nuvem|nuvenzinha|cloud|onedrive|na nuvem",
+    "wifi": r"wi ?fi|rede|rede sem fio|sinal|ondinhas|conexao",
+    "bluetooth": r"bluetooth|blutufe|b do bluetooth|blue tooth",
+    "bateria": r"bateria|pilha|carga|carga da bateria",
+    "alfinete": r"alfinete|fixar|percevejo|tachinha|pin|prender|desafixar",
+    "emoji": r"emoji|emojis|carinha|carinha feliz|rostinho|sorriso|smile|figurinha|figurinhas|cara feliz|reagir",
+    "clipe": r"clipe|clips|clipezinho|anexar|anexo|anexar arquivo|clipe de papel",
+    "grafico": r"grafico|graficos|estatisticas?|barras do grafico|grafico de barras|desempenho|analise|ranking",
+    "trofeu": r"trofeu|trofeuzinho|taca|conquistas?|premio|premios",
+    "loja": r"loja|lojinha|mercado|barraca|barraquinha|comercio|marketplace",
+    "robo": r"robo|robozinho|ia|inteligencia artificial|bot|assistente",
+    "varinha +brilhos": r"varinha|varinha magica|magica|embelezar|efeitos?",
+    "brilhos +varinha": r"brilhos?|brilhinhos?|estrelinhas|faiscas|brilhozinhos?|estrelinha da ia",
+    "legenda": r"legenda|legendas|botao de legendas?|cc|closed caption|letreiro",
+    "transmitir": r"transmitir|espelhar|chromecast|cast|mandar (?:para|pra) (?:a )?tv|transmitir (?:para|pra) (?:a )?tv",
+    "janela_flutuante": r"janela flutuante|mini ?player|picture in picture|pip|janelinha|mini reprodutor|tela pequena",
+    "bandeira": r"bandeira|bandeirinha|denunciar|reportar|sinalizar|marcar com bandeira",
+    "inseto": r"inseto|bichinho|besouro|bug|joaninha|depurar|debug",
+    "quebra_cabeca": r"quebra cabecas?|extensao|extensoes|peca|pecinha|plugin|plugins|complementos",
+    "livro": r"livro|livrinho|biblioteca|leitura|caderno|manual|livro aberto",
+}.items()]
+
+_DESENHO_DITO = re.compile(r"\b(?:engrenage\w+|lixeir\w+|lup(?:a|inha)|sin(?:o|inho)|pontinhos|risquinhos|tracinhos|bolinhas|set(?:a|inha)s?|flech(?:a|inha)|coracao\w*|joinha|polegar|dedao|aviao\w*|bonequinh?o|cadead\w+|casinha|clip(?:e|s|ezinho)|carinha|rostinho|disquete\w*|tesour\w+|lapis\w*|envelope|balao\w*|estrel\w+|escud\w+|funil\w*|troveu|trofeu\w*|xis|xizinho|triangul\w+|quadradinhos?|globinho|olhinho|lu(?:a|azinha)|raio\w*|robo\w*|varinh\w+|interrogacao|exclamacao|prancheta|corrent\w+|percevejo|tachinha|bandeirinha|pininho|sacol\w+|etiquet\w+|reticencias|hamburguer|simbolo|desenho|icone\w*)\b")
+_ANTES_DESENHO = re.compile(r"^(?:n?[oa]s? |em |um |uma |d[aoe]s? |n?aquel[ae]s? |n?ess[ae]s? |ali |la |aqui |ai )*(?:(?:icone\w*|simbolo|desenho|desenhinho|figura|figurinha|botao\w*|botaozinho|imagenzinha|bolinha|quadradinho)(?: (?:com|de|do|da|dos|das|que (?:parece|e|tem|abre|serve (?:pra|para)|mostra)|em forma de|pra|para))(?: (?:o |a |os |as )?(?:icone|desenho|simbolo|figura) d[eoa])?(?: (?:o|a|os|as|um|uma))? )?")
+_ENFEITE_DESENHO = re.compile(r" (?:azul|vermelh[oa]|verde|amarel[oa]|branc[oa]|pret[oa]|cinza|rox[oa]|laranja|rosa|pequen\w+|grand\w+|redond[oa]|colorid[oa]|ali|la|ai|aqui|dele|dela|por favor)$")
+_LUGAR_DITO = re.compile(r"(?:(?:bem |mais )?(?:ali |la |aqui )?(?:que (?:ta|esta|fica) )?(?:bem |mais )?(?:n[oa]s? |em |d[eoa]s? |a )?(?:canto |lado |parte |ponta )?(?:superior|inferior|cima|alto|topo|embaixo|baixo|rodape|fundo|esquerd[oa]|direit[oa]|meio|centro)(?: d[ao] (?:tela|janela|pagina))?(?: e |,? |$))+")
+BOTOES = {"processo": None, "fila": None, "n": 0, "trava": threading.Lock(), "pronto": False, "usou": 0.0, "demora": 0.0}
+CERTEZA_ICONE, CERTEZA_PARECIDO = .22, .5
+
+def pasta_botoes():
+    return os.path.join(PASTA, "botoes")
+
+def tem_botoes():
+    p = pasta_botoes()
+    try:
+        with open(os.path.join(p, "pronto"), encoding="ascii") as f:  # modelo novo no Jarvis: pede para instalar de novo
+            return f.read() == " ".join(BOTOES_MODELOS.values()) and all(os.path.isfile(os.path.join(p, "modelos", m)) for m in BOTOES_MODELOS)
+    except OSError:
+        return False
+
+def _sem_inho(t):
+    """"folhinhas" -> "folhas", "grafiquinho" -> "grafico", "balãozinho" -> "balao"."""
+    for a, b in ((r"\b(\w{2,})zinh[oa](s?)\b", r"\1\2"), (r"\b(\w{2,})quinh([oa]s?)\b", r"\1c\2"), (r"\b(\w{2,})guinh([oa]s?)\b", r"\1g\2"), (r"\b(\w{2,})inh([oa]s?)\b", r"\1\2")):
+        t = re.sub(a, b, t)
+    return t
+
+def ideias_do_desenho(dito, inteiro=False, sem_lugar=False):
+    """"o ícone da engrenagem de cima" -> ([os que servem], [os parecidos], lugar) ou None se não for um desenho que eu conheço.
+    inteiro: a frase toda tem que ser o desenho, sem sobrar nada."""
+    n = re.sub(r"\s+", " ", re.sub(r"[^\w ,]", " ", simples(dito))).strip(" ,")
+    lugar = ""
+    for _ in range(4):
+        t = _ANTES_DESENHO.sub("", n, count=1).strip(" ,") or n
+        nu = re.sub(r"^(?:n?[oa]s? |em |um |uma )+", "", n)
+        for p in dict.fromkeys((t, nu, _sem_inho(t), _sem_inho(nu), re.sub(r"inh[oa](s?)\b", r"e\1", t), re.sub(r"n?zinh[oa]\b", "m", t))):  # alfinetinho, imagenzinha
+            for certos, perto, r in _FALA_ICONE:
+                if r.fullmatch(p):
+                    return certos, perto, lugar
+        ps = [] if lugar or sem_lugar else n.split()
+        corte = next((c for c in range(len(ps) - 1, 0, -1) if _LUGAR_DITO.fullmatch(" ".join(ps[c:])) and ideias_do_desenho(" ".join(ps[:c]), True, True)), 0)
+        if corte:  # o maior pedaço que ainda é um desenho: "setinha da direita" + "de baixo"
+            n, lugar = " ".join(ps[:corte]), " ".join(ps[corte:])
+            continue
+        m = _ENFEITE_DESENHO.search(n)
+        if not m:
+            break
+        n = n[:m.start()]
+    if inteiro:
+        return None
+    melhor = None  # "a engrenagem das configurações do jogo": vale o desenho que abre a frase
+    for certos, perto, r in _FALA_ICONE:
+        m = r.match(t)
+        if m and m.end() > 3 and re.match(r" (?:d[aeo]s?|n[ao]s?|pra|para|que|com)\b", t[m.end():]) and (not melhor or m.end() > melhor[0]):
+            melhor = (m.end(), certos, perto)
+    return (melhor[1], melhor[2], lugar) if melhor else None
+
+def e_desenho(dito):
+    """Ele falou do desenho, e não do que está escrito no botão."""
+    return bool(_DESENHO_DITO.search(simples(dito)))
+
+def ligar_botoes():
+    p = BOTOES["processo"]
+    if p and p.poll() is None:
+        return p
+    cfg = {"pacotes": os.path.join(pasta_botoes(), "pacotes"), "modelos": os.path.join(pasta_botoes(), "modelos"), "nucleos": max(2, min(6, (os.cpu_count() or 4) // 2)), "quantos": len(_ICONES)}
+    registro = open(os.path.join(pasta_botoes(), "botoes.log"), "w", encoding="utf-8")  # só erros técnicos
+    p = BOTOES["processo"] = subprocess.Popen([python_escondido(), "-I", "-c", BOTOES_SERVO, json.dumps(cfg)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=registro, creationflags=SEM_JANELA)
+    registro.close()
+    fila = BOTOES["fila"] = queue.Queue()
+    BOTOES["pronto"] = False
+    def ler():
+        for linha in p.stdout:
+            fila.put(linha)
+        fila.put(None)
+    threading.Thread(target=ler, daemon=True).start()
+    return p
+
+def desligar_botoes():
+    p, BOTOES["processo"] = BOTOES["processo"], None
+    BOTOES["pronto"] = False
+    if p:
+        p.kill()
+
+def _esperar_botoes(prazo):
+    try:
+        r = json.loads(BOTOES["fila"].get(timeout=prazo) or "null")
+    except (queue.Empty, ValueError):
+        r = None
+    if r is None:
+        desligar_botoes()
+        raise Falha("O reconhecimento de botões parou, senhor.")
+    return r
+
+def _descansar_botoes():
+    """Dez minutos sem uso: devolve a memória do PC."""
+    while BOTOES["processo"]:
+        time.sleep(30)
+        with BOTOES["trava"]:
+            if time.time() - BOTOES["usou"] > 600:
+                desligar_botoes()
+
+def olhar_botoes(pontos, largura, altura, passo, area, grupos, tudo=False, prazo=25):
+    """pontos: a foto na memória, 4 bytes por ponto. grupos: listas de números de _ICONES. area: o pedaço que interessa."""
+    with BOTOES["trava"]:
+        novo = not (BOTOES["processo"] and BOTOES["processo"].poll() is None)
+        p = ligar_botoes()
+        BOTOES["usou"] = inicio = time.time()
+        if not BOTOES["pronto"]:
+            if not _esperar_botoes(60).get("ok"):
+                desligar_botoes()
+                raise Falha("O reconhecimento de botões não abriu, senhor.")
+            BOTOES["pronto"] = True
+            if novo:
+                threading.Thread(target=_descansar_botoes, daemon=True).start()
+        BOTOES["n"] += 1
+        n = BOTOES["n"]
+        try:
+            p.stdin.write(json.dumps({"id": n, "n": len(pontos), "largura": largura, "altura": altura, "passo": passo, "area": [int(v) for v in area], "grupos": grupos, "tudo": tudo}).encode() + b"\n" + pontos)
+            p.stdin.flush()
+        except OSError:
+            desligar_botoes()
+            raise Falha("O reconhecimento de botões parou, senhor.") from None
+        while True:
+            r = _esperar_botoes(prazo)
+            if r.get("id") == n:
+                break
+        BOTOES.update(usou=time.time(), demora=time.time() - inicio)
+    if r.get("erro"):
+        raise Falha("Não consegui reconhecer os botões: " + r["erro"][:120])
+    return r
+
+def _no_lugar(achados, lugar, L, A):
+    """"de cima", "embaixo na esquerda": fica o que está mais para lá."""
+    if not lugar or len(achados) < 2:
+        return achados
+    y = 0 if re.search(r"superior|cima|alto|topo", lugar) else A if re.search(r"inferior|baixo|rodape|fundo", lugar) else A / 2 if re.search(r"meio|centro", lugar) else None
+    x = 0 if "esquerd" in lugar else L if "direit" in lugar else L / 2 if y == A / 2 else None
+    longe = lambda c: (abs((c[0] + c[2]) / 2 - x) / L if x is not None else 0) + (abs((c[1] + c[3]) / 2 - y) / A if y is not None else 0)
+    return [min(achados, key=longe)]
+
+def escolher_desenhos(grupos, lugar="", L=1, A=1, vez=None, fora=None):
+    """Dos candidatos de cada grupo, os que dá para clicar. Mais de um só quando os desenhos são mesmo parecidos."""
+    for g, corte in zip(grupos, (CERTEZA_ICONE, CERTEZA_PARECIDO)):
+        g = [c for c in g if c[4] >= corte and not (fora and fora(c))]
+        if not g:
+            continue
+        if lugar or vez is not None:
+            g = [c for c in g if c[4] >= max(corte, g[0][4] * .45)]
+            if vez is not None:
+                g = sorted(g, key=lambda c: (c[1] // 14, c[0]))
+                return [g[vez]] if -len(g) <= vez < len(g) else []
+            return _no_lugar(g, lugar, L, A)
+        return [c for c in g if c[4] >= max(.6, g[0][4] * .72)][:4] or g[:1]
+    return []
+
+def icones_na_tela(dito, itens, j_, area):
+    """Procura pelo desenho, com o OmniParser. Devolve os itens achados, ou [] quando não tem certeza."""
+    if not tem_botoes():
+        return []
+    alvo, _, vez = separar_alvo(dito)
+    ideia = ideias_do_desenho(alvo) or ideias_do_desenho(dito)
+    if not ideia:
+        return []
+    certos, perto, lugar = ideia
+    try:
+        with Vista(j_["app"] if janela_em_uso() and janela_em_uso()["id"] != j_["id"] else "") as v:
+            o, (x0, y0, L, A) = v.olho, v.area
+            r = olhar_botoes(ctypes.string_at(o.pontos, o.passo * o.A), o.L, o.A, o.passo, (x0 - v.X, y0 - v.Y, L, A), [[_ICONES.index(k) for k in g] for g in (certos, perto) if g])
+            navegador = j_["exe"] in NAVEGADORES and not re.search(r"\b(?:aba|guia|barra|extens|favorito|navegador|chrome|janela)", simples(dito))
+            def fora(c):  # nunca fechar ou minimizar a janela por engano; no navegador, só o que está dentro da página
+                cx, cy = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
+                return navegador and cy < 85 or "janela" not in simples(dito) and cy < 45 and cx > L - 150 and {"fechar", "menos", "parar", "tela_cheia", "sair_tela_cheia", "copiar"} & set(certos) or v.tampada({"x": c[0] + x0, "y": c[1] + y0, "w": c[2] - c[0], "h": c[3] - c[1]})
+            achados = escolher_desenhos(r["grupos"], lugar, L, A, vez, fora)
+    except Falha as e:
+        print("Botões:", e)
+        return []
+    print(f"Botões: {len(achados)} achado(s) em {BOTOES['demora']:.1f} s")
+    saida = []
+    for c in achados:
+        i = {"nome": "", "tipo": "Image", "x": int(c[0] + x0), "y": int(c[1] + y0), "w": max(4, int(c[2] - c[0])), "h": max(4, int(c[3] - c[1])), "senha": False, "de": "ia"}
+        e = encaixar(i, itens)
+        nome = _NOME_ICONE[_ICONES[c[5]] if _ICONES[c[5]] in certos + perto else certos[0]]
+        saida.append(dict(e, nome=f"{nome} ({e['nome'][:40]})" if e["nome"] and _nome_limpo(e["nome"]) not in _nome_limpo(nome) else nome))
+    return saida
+
+def desenhos_visiveis(j_):
+    """Os ícones que eu reconheço na janela, para quando o programa não conta os botões dele ao Windows."""
+    if not tem_botoes():
+        return []
+    try:
+        with Vista() as v:
+            o, (x0, y0, L, A) = v.olho, v.area
+            r = olhar_botoes(ctypes.string_at(o.pontos, o.passo * o.A), o.L, o.A, o.passo, (x0 - v.X, y0 - v.Y, L, A), [], True)
+    except Falha as e:
+        print("Botões:", e)
+        return []
+    return list(dict.fromkeys(_NOME_ICONE[_ICONES[c[5]]] for c in sorted(r.get("tudo") or [], key=lambda c: (c[1] // 20, c[0]))))
+
+def rotear_desenho(texto):
+    """"Onde está a engrenagem?" não é um lugar do mapa, e "toca no sininho" não é uma música."""
+    n = re.sub(r"^(?:ei |ok )?jarvis ", "", _liso(texto))
+    m = re.fullmatch(r"(?:me (?:mostra|mostre|diz|fala) )?(?:(?:onde|aonde) (?:que )?(?:e que )?(?:esta|ta|fica)|cade) (?P<a>(?:o|a|os|as) .+?)(?: (?:aqui|na tela|nessa tela|nesse programa))?", n)
+    if m and e_desenho(m["a"]) and ideias_do_desenho(m["a"]):
+        return achar_na_tela, (m["a"],)
+    m = re.fullmatch(r"(?:toc|toqu|encost|cut[uo]c)\w* (?P<a>(?:n?[oa]s?|em) .+)", n)
+    if m and e_desenho(m["a"]) and ideias_do_desenho(m["a"]):
+        return clicar_na_tela, (re.sub(r"^n(?=[oa])", "", m["a"]), "", "clique")
+    m = re.fullmatch(r"(?:clic\w*|cliqu\w*|apert\w*|pression\w*|d[ae] (?:um )?clique) (?P<a>(?:n?[oa]s?|em) (?P<n>.+))", n)
+    if m and re.search(r"\b(?:cortad|desligad|riscad|mud)[oa]$", m["n"]) and ideias_do_desenho(m["n"], True):
+        return clicar_na_tela, (m["a"], "", "clique")  # "a câmera desligada" é o desenho, não uma ordem de desligar
+    if m and tem_botoes() and not re.match("apert|pression", n) and (e_desenho(m["n"]) or m["n"].startswith("botao d")) and ideias_do_desenho(m["n"], True):
+        if re.search(r"\bsin(?:o|inho)\b", n) and "youtube" in simples(str(ATIVO.get("titulo") or "")):
+            return None  # no YouTube, o sininho é o da inscrição
+        return clicar_na_tela, (m["a"], "", "clique")
+    return None
+
+def instalar_botoes(dizer=print):
+    """Os pacotes vêm do repositório oficial do Python. Os dois modelos vêm com o Jarvis e são conferidos pela assinatura."""
+    PECAS["botoes"] = "instalando…"
+    try:
+        destino = os.path.join(pasta_botoes(), "modelos")
+        os.makedirs(destino, exist_ok=True)
+        certo = lambda c, soma: os.path.isfile(c) and hashlib.sha256(open(c, "rb").read()).hexdigest() == soma
+        pastas = [os.path.dirname(os.path.abspath(__file__)), PASTA, os.path.join(os.path.expanduser("~"), "Downloads")]
+        for nome, soma in BOTOES_MODELOS.items():
+            alvo = os.path.join(destino, nome)
+            if certo(alvo, soma):
+                continue
+            achou = next((c for p in pastas for c in (os.path.join(p, nome), os.path.join(p, "olhos-do-jarvis", nome)) if certo(c, soma)), None)
+            if achou:
+                shutil.copyfile(achou, alvo + ".novo")
+            else:
+                import zipfile
+                for c in (os.path.join(p, "olhos-do-jarvis.zip") for p in pastas):
+                    if os.path.isfile(c):
+                        with zipfile.ZipFile(c) as z:
+                            dentro = next((x for x in z.namelist() if x.split("/")[-1] == nome), None)
+                            if dentro:
+                                with z.open(dentro) as a, open(alvo + ".novo", "wb") as b:
+                                    shutil.copyfileobj(a, b)
+                                break
+            if not certo(alvo + ".novo", soma):
+                PECAS["botoes"] = "falta o arquivo olhos-do-jarvis.zip: deixe na mesma pasta do jarvis.py e instale de novo"
+                dizer("Botões: falta o arquivo olhos-do-jarvis.zip (ou veio incompleto). Deixe na mesma pasta do jarvis.py e rode --instalar de novo.")
+                return False
+            os.replace(alvo + ".novo", alvo)
+        pacotes = os.path.join(pasta_botoes(), "pacotes")
+        for x in BOTOES_PACOTES:
+            if not os.path.isdir(os.path.join(pacotes, {"opencv-python-headless": "cv2"}.get(x, x))):
+                dizer(f"Botões: baixando {x}…")
+                baixar_pacote(x, pacotes)
+        desligar_botoes()
+        dizer("Botões: testando o OmniParser…")
+        olhar_botoes(bytes([40]) * (640 * 360 * 4), 640, 360, 640 * 4, (0, 0, 640, 360), [[1]])
+        with open(os.path.join(pasta_botoes(), "pronto"), "w", encoding="ascii") as f:
+            f.write(" ".join(BOTOES_MODELOS.values()))
+        PECAS["botoes"] = "prontos"
+        dizer("Botões: prontos. Diga, por exemplo: clica na engrenagem.")
+        return True
+    except Exception as e:
+        print("Botões:", repr(e)[:400])
+        PECAS["botoes"] = "não consegui instalar: confira a internet e o espaço no disco"
+        dizer("Botões: não consegui instalar agora. O Jarvis continua achando os botões do jeito antigo.")
+        return False
+
+def provar_botoes():
+    """Para o check-up: desenha uma tela com uma lupa e confere se ela é encontrada."""
+    if not tem_botoes():
+        return "não instalado"
+    L, A, tela = 640, 360, bytearray(bytes((245, 245, 245, 255)) * (640 * 360))
+    for y in range(150, 180):
+        for x in range(400, 430):
+            r, d = math.hypot(x - 411.5, y - 161.5), abs((x - 411.5) - (y - 161.5)) / 1.414
+            if 7.2 <= r <= 9.8 or r > 9.8 and d < 1.5 and x > 411 and x < 426 and y < 176:
+                tela[(y * L + x) * 4:(y * L + x) * 4 + 3] = b"\x28\x28\x28"
+    r = olhar_botoes(bytes(tela), L, A, L * 4, (0, 0, L, A), [[_ICONES.index("lupa")]])["grupos"][0]
+    if not r or not (400 <= (r[0][0] + r[0][2]) / 2 <= 430 and 150 <= (r[0][1] + r[0][3]) / 2 <= 180) or r[0][4] < CERTEZA_ICONE:
+        raise Falha("o OmniParser abriu, mas não achou o desenho de teste")
+    return f"achou o desenho de teste em {numero(BOTOES['demora'], 1)} s"
+
+AJUDA.append(["Achar pelo desenho", ["clica na engrenagem", "clica nos três pontinhos", "clica no sininho", "clica na lixeira", "clica na lupa de cima", "clica no segundo coração", "onde está a engrenagem?"]])
+
+#@@ entender/repeticao_e_pessoas.py
 # ---------- a mesma ordem dita duas ou três vezes, porque ele demorou a responder, é uma ordem só ----------
 _LISO_REPETE = frozenset("a o as os um uma uns umas com de do da dos das no na nos nas em e eu meu minha ja vi vou vis ai pra para pro por favor senhor agora entao jarvis jarves djarvis jervis ei ok ne ta".split())
 _LIGA_REPETE = frozenset("a o as os um uma com de do da dos das no na em e pra para pro que meu minha por".split())
@@ -30903,6 +31638,7 @@ def conversa_com_quem():
     esperar_zap("quem", 20, abrir=True)
     return {"fala": "Com quem, senhor?", "cartao": None}
 
+#@@ navegador/abrir_site.py
 # ---------- abrir um site: a aba que já existe, a aba em que ele está ou, só quando ele pede, uma aba nova ----------
 _NESTA = threading.local()
 _ABRIU = {"onde": ""}
@@ -30911,7 +31647,7 @@ _CALMAS = {"volume", "volume_app", "volume_musica", "brilho", "tema", "hora", "h
 
 def _pode_trocar(funcao, antes=()):
     """Só o pedido direto troca a aba. Num modo, numa rotina ou depois de outro site na mesma fala, cada site ganha a sua."""
-    return funcao.__name__ in ("abrir", "abrir_site") and all(f.__name__ in _CALMAS or f.__name__ == "abrir" and not _e_site(a[0]) for f, a in antes)
+    return funcao.__name__ in ("abrir", "abrir_site", "abrir_na_web", "abrir_dentro") and all(f.__name__ in _CALMAS or f.__name__ == "abrir" and not _e_site(a[0]) for f, a in antes)
 
 def _e_site(nome):
     return bool(endereco_do_site(nome) or qual_site(nome, exato=True))
@@ -31008,6 +31744,7 @@ def rotear_abas_dele(texto):
             return abrir_nesta_aba, (nome_bonito(x),)
     return None
 
+#@@ telas/abrir_a_si_mesmo.py
 # ---------- "abra você": a janela dele ----------
 def abrir_me():
     """Abre a própria janela na tela toda, esteja ela minimizada, no canto, atrás de outro programa ou fechada."""
@@ -31047,6 +31784,7 @@ def rotear_abrir_voce(texto):
 def _tem_video_aberto():
     return bool(_TUBO.get("quando") and time.time() - _TUBO["quando"] < 120)
 
+#@@ telas/nucleo_roxo.py
 # ---------- o Jarvis roxo no canto: alguém está usando este PC pelo celular ----------
 USO_CELULAR = {"ate": 0.0, "janela": False}
 _USO_TRAVA = threading.Lock()
@@ -31249,6 +31987,7 @@ def _nucleo_no_canto():
 SEM_PERGUNTA |= {"abrir_me", "abrir_nesta_aba", "abrir_em_nova", "conversa_com_quem"}
 AJUDA.append(["Abas e a minha janela", ["abra o Google", "abra uma nova aba do YouTube", "abra o YouTube nessa aba", "abra você", "abra a conversa com meu pai"]])
 
+#@@ navegador/pesquisar_no_youtube.py
 # ---------- pesquisar no YouTube: abre a página com a pesquisa feita ----------
 _LIMPA_YT = r"(?: (?:por favor|pra mim|para mim|pra eu ver|para eu ver|ai|agora|jarvis|senhor|rapidinho))+$"
 _YT = r"(?:(?:site |pagina )?(?:d?o |n?o )?(?:youtube|you tube|yt|iutube|iutubi))"
@@ -31329,6 +32068,7 @@ def rotear_busca_youtube(texto):
             return None
     return pesquisar_videos, ((x, True) if na_nova or "q" in m.groupdict() and re.search(r"\b(?:nova|outra)\b", m["q"] or "") else (x,))
 
+#@@ navegador/pesquisar_ou_consultar.py
 # ---------- pesquisar ou consultar? ----------
 # "Pesquise X" abre a página do Google com X. "Consulte X" e as perguntas são respondidas em voz alta. "Pesquise X e me conte" faz as duas coisas.
 _PESQ = r"(?:pesquis(?:a|e|ar|as|o|ando|asse|em)|pesquiz(?:a|e|ar)|pesquisi|googl(?:a|e|ar|eia|ear)|gugl(?:a|e|ar))"
@@ -31548,6 +32288,7 @@ FLUXOS |= {pesquisar_e_contar}
 SEM_PERGUNTA |= {"o_que_pesquiso", "pesquisar", "pesquisar_e_contar"}
 AJUDA.append(["Pesquisar ou consultar", ["pesquise crunchyroll.com", "pesquise mesa gamer em uma nova aba", "consulte quem descobriu o Brasil", "pesquise sobre Marte e me conte", "pesquise CS2 no YouTube"]])
 
+#@@ navegador/endereco_completo.py
 # ---------- endereço completo: "crunchyroll.com", "kabum ponto com ponto br" vai direto para o site ----------
 _FIM_SITE = r"(?:(?:com|net|org|gov|edu|art|blog|eco|ind|inf|jor|leg|mil|mus|tv|app|dev|g12|adv|log|wiki)\.[a-z]{2}|br|com|net|org|gov|edu|io|gg|tv|app|dev|me|to|cc|co|ai|fm|ly|us|uk|pt|ar|es|fr|de|it|jp|eu|info|biz|plus|site|online|store|shop|xyz|club|live|news|blog|cloud|tech|games?|fun|pro|link|page|audio|video|moe|world|zone|space|wiki)"
 _ENDERECO = re.compile(rf"(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+{_FIM_SITE}(?::\d+)?(?:/[^\s]*)?", re.I)
@@ -31692,6 +32433,7 @@ def ir_ao_endereco(endereco, nova=False):
 SEM_PERGUNTA |= {"ir_ao_endereco"}
 AJUDA.append(["Ir direto a um site", ["crunchyroll.com", "abra kabum.com.br", "pesquise crunchyroll.com", "abra roblox.com em uma nova aba"]])
 
+#@@ jogos/steam.py
 # ==================== baixar, atualizar, pausar e cancelar jogos na Steam ====================
 # Usa os endereços da própria Steam (steam://) e, onde eles não chegam, aperta o botão da janela dela lendo a tela. Nunca compra, não aceita contrato e não desinstala jogo que já estava pronto.
 STEAM = {"quando": 0.0, "id": "", "nome": "", "op": "", "itens": [], "ate": 0.0, "pausei": ""}
@@ -33115,6 +33857,7 @@ SEM_PERGUNTA |= {"mexer_na_steam", "baixar_jogo", "instalar_algo", "so_na_steam"
 _SO_NO_PC |= {"mexer_na_steam", "baixar_jogo"}
 AJUDA.append(["Jogos da Steam", ["baixe o Terraria", "coloque o Hollow Knight para baixar na Steam", "baixe esse jogo", "atualize o Rust", "atualize todos os jogos", "pause o download", "continue o download", "cancele o download", "quanto falta para baixar o jogo?"]])
 
+#@@ celular/trava_da_tela.py
 # ==================== a trava da tela: quem manda é o computador ====================
 # Parou no PC, travou: o celular não recebe mais nenhuma imagem até ele liberar aqui ou o Windows ser reiniciado. O celular pode pedir a trava, nunca a liberação.
 TELA_CEL = {"bloqueada": False, "lida": False}
@@ -33420,6 +34163,7 @@ def solta_consulta(x):
 AJUDA.append(["Avisos e gráficos", ["me avise se a Petrobras passar de 45", "me avise se o Bitcoin cair 10%", "mostre o gráfico da Vale", "me lembre dos jogos do Flamengo", "onde assistir Interestelar?", "cancele o aviso da Petrobras"]])
 AJUDA.append(["Consultas", ["quanto está a Petrobras?", "cotação do Bitcoin em dólar", "de onde é o CEP 01310-100?", "feriados de 2027", "tabela FIPE do Gol 2015", "quanto está a Selic?", "me indica um filme de suspense", "quem está no elenco de Interestelar?", "tabela do Brasileirão", "quando o Flamengo joga?"]])
 
+#@@ base/checkup.py
 # ==================== check-up, erros anotados, rotinas ensinadas, avise quando, saúde do PC e troca com o celular ====================
 _ANTES_DO_PEDIDO = r"^(?:(?:(?:o )?jarvis|oh|eu(?= (?:quero|queria|gostaria|preciso))|ei|oi|ok|opa|olha|escuta|mano|cara|entao|agora|ai|bom|beleza|por favor|por gentileza|e|voce (?:pode|consegue)|vc (?:pode|consegue)|pode|poderia|consegue|(?:eu )?(?:quero|queria|gostaria|preciso) que(?: voce| vc)?|sera que (?:voce )?(?:pode|consegue)|da pra(?: voce)?|tem como(?: voce)?|vai la e|aproveita e) )+"
 _DEPOIS_DO_PEDIDO = r"(?: (?:por favor|por gentileza|pra mim|para mim|ai|agora|jarvis|senhor|ne|hein|viu|rapidinho|la|pfv|cara|mano|fazendo favor|se puder|quando puder))+$"
@@ -33693,6 +34437,7 @@ def rotear_checkup(texto):
         return checkup, ("completo",)
     return None
 
+#@@ memoria/erros_anotados.py
 # ---------- 2. "não era isso": o que ele errou fica anotado, e a conta sai dos pedidos de verdade ----------
 _ERROS_ARQ = "erros.json"
 _ERRO_AGORA = {"frase": "", "quando": 0.0}
@@ -33799,7 +34544,7 @@ def apagar_erros():
 
 def rotear_erros(texto):
     n = _pedido_seco(texto)
-    if len(n.split()) > 14 or re.search(r"\b(?:prova|questao|questoes|concurso|enem|redacao|pesquisa|eleitoral|estatistic\w+|medic\w+|jogo|codigo|script|roblox|python|windows|site|gramatica|matematica|fisica|quimica|calculo|eu errei|errei|errar|padrao|margem)\b", n):
+    if len(n.split()) > 14 or re.search(r"\b(?:prova|questao|questoes|fuvest|enem|redacao|pesquisa|eleitoral|estatistic\w+|medic\w+|jogo|codigo|script|roblox|python|windows|site|gramatica|matematica|fisica|quimica|calculo|eu errei|errei|errar|padrao|margem)\b", n):
         return None
     dele = re.search(r"\b(?:voce|vc|jarvis|seus?|suas?|teus?|tuas?)\b", n)
     dias = 1 if re.search(r"\bhoje\b", n) else 30 if re.search(r"\b(?:mes|30 dias|trinta dias)\b", n) else 7
@@ -33814,6 +34559,7 @@ def rotear_erros(texto):
         return taxa_de_erro, ("ver", dias)
     return None
 
+#@@ conversa/gemini_lento.py
 # ---------- 3. Gemini lento: em conversa, a IA deste PC assume em 5 segundos ----------
 PRESSA = 5  # segundos
 CORTADAS = set()  # perguntas que ele interrompeu com outra
@@ -33875,6 +34621,7 @@ def com_pressa(limite, criar):
         valendo[0] = False
         cancelar_ia(eu)
 
+#@@ rotinas/rotinas_ensinadas.py
 # ---------- 4. rotinas ensinadas: vários passos com um nome só ----------
 _ROTEIROS_ARQ = "roteiros.json"
 ROTEIRO = {"nome": "", "ate": 0.0, "dentro": 0}
@@ -34224,6 +34971,7 @@ def ordem_de_rotina(ordem_):
     a = rotear_melhorias(ordem_)
     return a if a and (a[0] in (checkup, saude_pc) or a[0] is roteiro and a[1][0] == "rodar") else None
 
+#@@ windows/saude_do_pc.py
 # ---------- 6. saúde do PC ----------
 SAUDE_PS = """$ErrorActionPreference = 'SilentlyContinue'
 $r = [ordered]@{ discos = @(); temps = @() }
@@ -34381,6 +35129,7 @@ def rotear_saude(texto):
         return saude_pc, ("memoria",)
     return None
 
+#@@ entender/tino.py
 # ---------- o tino: um classificador pequeno, treinado com frases rotuladas, para o que as regras deixam passar ----------
 # Roda aqui mesmo, em Python puro: soma os pesos das palavras e das ideias da frase. Só dá o assunto; os detalhes saem da própria frase.
 _IDEIAS = {k: re.compile(rf"^(?:{v})$") for k, v in {
@@ -34506,6 +35255,7 @@ def pelo_tino(texto, corte):
 _TINO = {"escala": 100.0, "nomes": ["avisar_quando cancelar app", "avisar_quando cancelar download", "avisar_quando cancelar internet", "avisar_quando cancelar preco", "avisar_quando cancelar ram", "avisar_quando criar app", "avisar_quando criar cpu", "avisar_quando criar disco", "avisar_quando criar download", "avisar_quando criar internet", "avisar_quando criar preco", "avisar_quando criar ram", "avisar_quando sem_pagina", "checkup completo", "checkup ultimo", "outro", "ponte arquivo", "ponte copiado", "ponte link", "ponte lista", "ponte print", "ponte recebidos", "ponte texto", "ponte ultimo", "roteiro acrescentar", "roteiro apagar", "roteiro ensinar", "roteiro perguntar", "roteiro rodar", "roteiro tirar", "roteiro ver", "saude_pc", "saude_pc disco", "saude_pc memoria", "saude_pc pesados", "saude_pc temperatura", "taxa_de_erro apagar", "taxa_de_erro lista", "taxa_de_erro ver"], "base": [-69, -47, -52, -25, -63, -59, -75, -70, -75, -54, -33, -83, -77, 185, -43, 972, -34, -62, -66, -68, -59, -34, -33, -87, -10, -14, -89, 9, 80, -38, -32, 52, 88, 56, 6, 43, 12, -51, 6], "pesos": {k: [(ord(v[i]) - 48, int(v[i + 1:i + 5])) for i in range(0, len(v), 5)] for k, v in json.loads(
     '{"p:um":"5-012:-017<+027=+081>-054?+079@-031D+070H+013J+015O+025S-028","p:faz":"=+042?-061D+012I-034J+024K-013L+073N+038O+034","b:check up":"=+028>+073?-043O+016","b:up $":"=+054","i:TESTE":"=+242>+096?-183O+020","i:CONFERE":":+019=+122>+074?-099O+048","p:up":"=+028>+073?-038O+016","d:CONFERE+TESTE":"=+040>+077?-049O+016","p:check":"=+040>+077?-049O+016","b:^ faz":"=+046?-045D+013I-030J+026K-012L+084N-034O+036","b:faz um":"O+038","b:um check":">-048?+056O+025","b:um autot":"=+070?-060","p:autot":"=+070?-060","b:faca um":"=+059?-052","p:faca":"=+059?-052","b:autot $":"=+060?-053","b:^ faca":"=+059?-052","p:funco":"=+036?-025","i:VOCE":"=+171?-142@-017A-013C+018E-016N-018O-019P-016Q-018R-014S-015T+080U+083V+130","b:^ testa":"?+022","p:as":"?+039@-015E+014F+028J+017T-019U+020V+015","d:TESTE+TUDO":"=+017?-013","b:funco $":"=+013","p:todas":"=+014","d:TESTE+VOCE":"=+078?-040","i:TUDO":"8+017=+064?-038O+021","b:suas funco":"=+036?-026","b:as suas":"=+016","p:suas":"=+040?-027","b:todas as":"=+015","p:testa":"?+019","d:TUDO+VOCE":"=+030","b:voce $":"=+035","d:FUNCIONA+TUDO":"=+058?-038","p:funci":"=+083","d:CONFERE+FUNCIONA":">+051?-025","d:CONFERE+TUDO":"=+024?-019","p:ta":"1-0128-018=+052>-014?-212@-013C-012E-019H-015I-022J-021K-012L-030M-018N+013O+113P+043Q+089R+104S+135T-016V+013","p:em":"5-0136-013:+020=+054J+093L+018P-013S+015","p:voce":"=+045@-013C+021E-012N-012O-013Q-012T-021U+062V+115","i:QUANDO":"0-0132-0173-0164-0135+0676+0327+0438+0919+068:+037;+035<+035=+070>-017?-035@-017A-014C-013D-013E-016F-013G-014H-018I-018K-016M-024O-028P-032Q-029R-016S-032T-015V-019","b:ta tudo":"=+070?-059O+025","b:se ta":"=+034?-017","d:CONFERE+QUANDO":"=+019?+017","p:tudo":"8+018=+050?-038O+022","b:tudo funci":"=+055?-037","b:^ ve":"O+012","b:em voce":"=+070?-038","d:FUNCIONA+QUANDO":"=+031?-017","d:CONFERE+VOCE":"=+115?-070","d:FUNCIONA+VOCE":"=+103?-055","d:QUANDO+VOCE":"9+014=+031?-019","i:FUNCIONA":"=+120>+048?-060V-012","p:ve":"O+012","d:QUANDO+TUDO":"8+020=+021?-012","p:se":"6+0428-0269+035;+022=+092?+029J-019P-016Q-012S-020","d:RODA+TESTE":"=+072?-041","b:roda um":"=+052?-038","p:roda":"=+056?-039L+017","i:FIM":"1+0148+085:-029=+029?-020@-018A+027C-016G+026Q+038","b:um diagn":"=+043?-038","p:seu":"=+050?-039V+016","p:diagn":"=+043?-038","d:RODA+VOCE":"=+015","b:^ roda":"=+056?-039L+017","b:seu $":"=+029?-019","p:compl":"=+036?-016","i:RODA":"=+060?-032@-013F+038H-014I-027J+023L+138M-012P-017","d:FIM+RODA":"=+017","d:FIM+TESTE":"=+033?-021","b:voce ta":"V+022","p:confe":"=+038","p:direi":"?+013","b:ta funci":"?+028","b:confe se":"=+024","b:^ confe":"=+047?-031","b:^ se":"=+080?-054","b:teste $":"=+043>+022?-049","p:teste":"=+023>+021","b:se teste":"=+038?-032","d:QUANDO+TESTE":"=+100?-080","b:^ tem":"=+024?-042E+030O+013","p:coisa":"?-030C+013E+024P+014","b:quebr em":"=+028?-018","b:algum coisa":"?-021E+026","p:tem":"?-038E+065L-021N+038P+052U-014V+019","b:tem algum":"=+028?-017","p:quebr":"=+037","p:algum":"=+033>+048?-062E+025O+013","p:seus":"=+030?-062T+071U+022","b:siste $":"=+037?-027","p:verif":"=+039?-017","b:verif seus":"=+037?-027","b:seus siste":"=+037?-027","p:siste":"=+037?-027","b:^ verif":"=+039?-018","d:CONFERE+ULTIMO":"=-022>+057?-017","b:^ o":"=-075>+038?+054@-020C+045E+031J-032L-028N+046O+040P+026Q-014R+038S+022V-014","d:TESTE+ULTIMO":"=-023>+079?-034","d:ERRO+ULTIMO":">+014","p:o":"0+0142+0194+0215+0557+0238+0289-045:-032;-037=-104>+071A+012B-015D-058G+044H+025I-024J+036K-036L-052M+099N+024O+016P+014Q-034T+022U-023V-042","d:ERRO+TESTE":">+028","b:ultim check":"=-022>+057?-017","d:ERRO+MOSTRA":"=-018>+018?-065T-027U+171","i:MOSTRA":"0-0171-0202-0183-0194-0175+0126-0197-0218+017;-021<-020=-055>+065?+037@-026A+014C+050D-033E+043F-026H-033I-015K-028L-049M-031N+135O-040Q-021R+092T-047U+107","p:ultim":"=-025>+077@-034G+068","b:o que":"=-022@-027A+028C+053E+048J-033L-037N+097O-015P-015R+051U+013V-019","i:ERRO":"7-013=-050>+021?-106T+122U+115V+121","p:errad":"U+031V+029","b:no ultim":">+023","i:ULTIMO":"=-025>+077@-034G+068","d:MOSTRA+TESTE":"=-034>+099?-025","d:CONFERE+ERRO":">+028","d:CONFERE+MOSTRA":"=-031>+076","p:no":"5-0226+0127+0169-013<-013=-056>+030?-024@+055A+013B+015C-013D+019E-030F+029H+048I-015M-013N-015O-035P+111R+014S-016U-012V-013","p:deu":">+022","p:que":"5-0148+021:-013?+027@-027A+032C+021D-015E+087F-015G+017H-016J+013K-014L-045M-015N+072O-015P-024Q-016R+045U+030V-027","d:MOSTRA+ULTIMO":">+037?-014","b:mostr o":">+029?-027C+021","p:resul":"=-013>+057?-019","b:ultim teste":">+023?-017","b:do ultim":">+027?-018","b:^ mostr":">+021?-013C+015N+019U+022","p:mostr":">+028C+014E+020N+017U+043V-018","b:o resul":"=-012>+057?-027","p:do":"0+0351+0603-0165-0229-013:-029<+029=-021>+023?-031@-031A-014B-013C-027D-015E+163G-013H-016I-067J-034K-019M+103N-022O+062R-014S+017T-014U-014V+014","b:resul do":"=-012>+057?-030","d:MOSTRA+TAXA":"?-026Q+018T-027U-021V+097","i:TAXA":"=-018?-046L-019N+019O-014P+074Q+071R-017S+022U-033V+128","p:erro":"T+029U-014V+023","b:de erro":"T+030U-013V+023","b:a sua":"T+039V-018","d:MOSTRA+VOCE":"?-038C+024T-025U+145","b:erro $":"T+039V-024","p:taxa":"T+033","b:taxa de":"T+033","b:sua taxa":"T+037","p:a":"0-0141-0192-0173-0184-0155-0127-0368-0309+054:-039;+047=-042>-019@+034A-021B-022C-025E-018F-018G-030H+021I+095J+056K+044L-025N+072P-039Q+036R-024S+050T+068U-049V-031","d:ERRO+VOCE":"=-037?-144T+090U+125V+110","p:sua":"T+033V+012","b:qual a":"O+018Q+018T-022V+019","p:qual":"J-020N+033P+012Q+012R+049T-025U-014V+050","b:^ qual":"?-017J-020N+033P+012Q+012R+050T-025U-014V+050","d:TAXA+VOCE":"?-055T+013U-027V+137","p:de":"1+0492+0153+0264-0135-0367+0328-038<-023?-016@+049A+028B-022C-029D-021E-026F-020I-015J+055K-023L-017M-014N-024O-022P-016Q+112R-022S-014T+065U-023V+019","d:ERRO+TAXA":"?-029U-028V+111","b:seman $":"?-018U+017V+018","p:vezes":"V+028","i:ESSE":"5-0157-0138-0179-013:+168<-022=-020@+036A+016B+087C-012E-015F-014G-013J-019O+024P-013V+014","d:ESSE+VOCE":"?-014U+014V+025","p:essa":":+021?-036@+021B+052V+021","b:vezes voce":"V+022","d:ERRO+ESSE":"?-019U+016V+026","p:quant":"=-015?-016L-018N+023O-012P+077Q+055R-015S+025V+059","p:seman":"?-018U+017V+018","b:essa seman":"?-014V+023","b:voce errou":"U+032","b:quant vezes":"V+021","b:^ quant":"?-023L-016N+025P+075Q+045V+041","p:errou":"U+032","d:ESSE+TAXA":"V+016","b:erran muito":"V+018","b:^ voce":"=-018?+043U-033V+099","p:muito":"=-021?-058R+012U-023V+147","b:ta erran":"V+014","p:erran":"V+014","b:muito $":"?-037V+070","b:porce de":"?-019Q+020V+020","p:porce":"?-016Q+019V+020","b:a porce":"?-012Q+020","p:enten":"?-027U+057","p:pedid":"?+015U+012","b:voce enten":"?-021U+037","b:enten errad":"?-020U+036","b:pedid voce":"U+014","b:errad $":"?+035","p:frase":"?+022U+024","b:^ me":"1-0155+0686+0448+0309+023;+039<+035=-044?-039@+026B-017J-027L-021N+023Q-025T-028U+023V+028","b:me mostr":"E+014U+022","p:me":"1-0243-0165+0816+0377+0208+0699+050:+034;+041<+019=-051?-055@+022A-014B-020G-012H-014I-014J-038L-025M-013N+019Q-030R-015T-032U+018V+032","b:errou $":"U+031","b:as frase":"U+014","b:que voce":"C+027U+060V-024","b:frase que":"U+013","b:erros $":"?-051T+064U+022","b:^ lista":"T-019U+031","p:lista":"@+032T+016U+019","b:lista seus":"T-019U+031","p:erros":"?-073T+109U+030","b:seus erros":"?-033T+053U+025","b:^ quais":"=-014>+013@-018C+043N+023U+032","p:foram":"U+020","b:os seus":"?-017T+019U+019","b:erros de":"U+012","p:quais":"=-015>+013?-014@-018C+043N+023U+048V-019","b:quais foram":"U+020","b:de hoje":"U+012","p:os":"?+020J+021K-015N+023T+016U+024V-015","p:hoje":"?+028E+018S-024U+030","b:hoje $":"?+019E+019S-023U+030","b:foram os":"U+012","b:regis de":"?-031T+039","p:regis":"?-029T+039","p:apaga":"?-025I+061L-013M-027T+049","b:de erros":"?-038T+058","b:apaga o":"?-031T+039","b:o regis":"?-031T+039","i:TIRA":"0+0391+0199+015=-013?-021H-017I+171L-100M+086N-042O-019T+044","d:ERRO+TIRA":"?-030T+052","b:^ apaga":"?-017I+032L-012T+050","d:CRIA+MANDAR":"?-012J+023","d:CRIA+ROTINA":"?-110J+063K+130","b:volum em":"?-047J+081","b:abre o":"E+019J+051","d:ABRIR+CRIA":"?-028J+059","p:#":"5-0416+0357+0568-0329-024;+027<+040=-019?+069J+132K-013P-015Q-016S-022","p:chama":"8+017J+018K+065","b:# e":"?-014J+035","d:ABRIR+MANDAR":"?-027E+014H+026J+027","d:MOSTRA+RODA":"J+029L-015N+019","d:ABRIR+RODA":"J+020","b:o volum":"I-018M+046","p:volum":"?-057I-039J+081L-014M+093","b:^ cria":"?-027K+049","b:o youtu":"I-028J+013L-012M+069","i:ABRIR":"0+0435+0907-0198-0219-012<-013=+015>-014B+014E+019H+043J+046L+019M-015T-033U+026","p:coloc":"J+021L+036","b:cria uma":"K+012","d:MOSTRA+ROTINA":"?-026J+053N+025","d:MANDAR+ROTINA":"?-020J+037","p:minut":"?+025J+031","b:coloc o":"?+013","p:cria":"?-026K+049","b:uma rotin":"?-040J+022K+084","i:ROTINA":"=-016?-078E-018H+023J+163K+119L-019N+018","d:MANDAR+MOSTRA":"?-048@-032A+041C+078G+025J+024L+025N-020","b:em #":";+016?-053J+105","p:estud":"N+028","d:MANDAR+RODA":"J+017L+012","b:# minut":"J+032","i:CRIA":"?-032J+061K+123L-027N-021R+035","b:timer de":"?-028J+048","d:AVISA+MOSTRA":"8+016?+019J+034","i:MANDAR":"1-0135-0269-016:-019;+018<-015=-016>-013?-039@+081A+062B+021C+052D+055E-017F+028G+037H+036I-018L+047M-016N-038O-013P-017Q-024R-014S-029U-016V-015","d:ABRIR+AVISA":"0+0475+0917-013?-051J+016","d:AVISA+RODA":":+013","p:abre":"=-016?+013B+017E+024J+045T-030U+030","p:e":"5-012<-012=-016>-038?+053@-030B-017D+046E-012F+046G-014H-012I-026J+237K-030L-043M-014N+100O-017P-022Q-012","i:AVISA":"0+0301+0652+0483+0704+0355+0456+0317+0438+0339+041:+069;+034<+032=-038>-017?-125@-018A-014B-015C-013D-014E-028F-013G-014H-017I-017J-020K+045L-017M-025N-021O-028P-035Q-031R-017S-032T-016U-019V-018","b:de #":"5-0186+0187+049;+019J+039S-016","d:ABRIR+MOSTRA":"5+025=-017?+012B+017E+023J+039T-030U+029","d:AVISA+ROTINA":"?-017E-013J+023K+064","p:rotin":"?-075E-015J+080K+123N+023","p:uma":"=+068?+088@-024D+031K+066L-032N-017Q-027V-020","d:AVISA+CRIA":"?-018K+049","b:rotin chama":"?-023J+027K+022","b:um timer":"J+015","d:CRIA+MOSTRA":"I+018J+021R+037","d:ABRIR+ROTINA":"?-014J+052","d:AVISA+MANDAR":"5-0146+0208+012;+029?+015S-015","b:minut $":"J+032","p:youtu":"?+020I-028L-013M+068","p:timer":"?-038I-037J+047L-014M+097","p:xroti":"=-033>-012?-184E-012H+104I+096J-022K-013L+189M+087N+117O-022P-018Q-015R-015S-018T-012V-012","d:ABRIR+XROT":"?-037H+051L+025","b:e timer":"J+013","b:eu falar":"?-034J+068","i:XROT":"=-033>-012?-184E-012H+104I+096J-022K-013L+189M+087N+117O-022P-018Q-015R-015S-018T-012V-012","p:quand":"5+0697+0358+0819+023:+033;+015<+046=-018?-071J+019L-023O-015P-014","p:eu":"5-0557-0149+023=-012?+049A+027C+054E+012G-026I+014J+058K-015L-022N+018O-015P+021Q+022","d:QUANDO+XROT":"?-013L+025N+015","b:quand eu":"5-045?+047J+044L-015N+019","b:^ quand":"8+049J+038","d:MOSTRA+XROT":"?-073H-013L-027N+186","p:falar":"?-022J+067","d:ABRIR+QUANDO":"5+1027-0148-015","d:MOSTRA+QUANDO":"5+0368+0469+024:+013?-047J+022L-017","d:FECHAR+VOCE":"J+013","b:chrom e":"?-016J+027","b:vs code":"5+012J+016","d:ARQUIVO+FECHAR":"?-015J+023","d:ABRIR+FECHAR":"?+012","p:chrom":"5+030J+052","d:ROTINA+VOCE":"J+013","b:o chrom":"5+030?-014J+053","b:o vs":"5+012J+016","i:FECHAR":"5+0907-0178-018H+069J+050L-021","i:ARQUIVO":"5-012@+082A-023B-013E+058F-018G+032J+049S+020","p:code":"J+015","b:fecha o":"5-042?+020H+027J+054","d:ABRIR+VOCE":"?+015T-028U+033","p:fecha":"5+0927-0168-017?-024H+052J+053L-019","b:e fecha":"J+022","b:o disco":"5-0407+035?+037H+034J+047","d:FECHAR+ROTINA":"?-037J+066","p:vs":"5+012J+016","b:^ no":"?+016","b:disco $":"7+021H+021P+012","p:disco":"0+0465-0507+0558-013?+014H+033J+030P+032","d:ARQUIVO+ROTINA":"?-027J+041","p:modo":"H+026J+099L-015","d:FECHAR+MOSTRA":"5+017","b:no modo":"J+019","d:ARQUIVO+MOSTRA":"@-025C+014E+041G+024","b:a music":"?-025@+022G-013J+047","p:noite":"?+018","p:music":"?-018@+021G-013H+013J+047","b:pausa a":"?-030J+049","b:music $":"J+018","p:brilh":"?-027J+048","b:modo escur":"H+028J+018L-013","b:brilh em":"?-022J+038","b:a rotin":"?-054J+033K+059","b:ensin a":"J+028","p:ensin":"?-016I+019J+028","p:pausa":"?-033J+054K+016","b:e pausa":"?-015J+023","p:da":"1-0212+0393-0384+044:-020<+019?-023@-029D+060I-022L-030M+072N+044O+022Q-019S+056T-023V+015","p:escur":"H+028J+018L-013","p:cinem":"J+013","p:tela":"?+050@-028D+079","p:cheia":"?-015Q+036","i:CHEIO":"5-0176+0177+024;+031?-086O-017P+092Q+053","b:# $":"6+014?+037J+067","i:PRINT":"?+058@-045D+124O-018","b:modo cinem":"J+013","b:^ modo":"?-014J+045","d:PRINT+ROTINA":"J+013","d:CHEIO+ROTINA":"J+013","b:e brilh":"?-014J+021","b:e minha":"?-013J+019","b:fala o":"?-025J+022N+014P+016","b:notic e":"?-018J+027","b:o clima":"?-013J+022","b:faz uma":"=+051?-027J+017","b:rotin de":"?-025J+036","p:clima":"?-022J+049K-013","b:agend $":"J+019","p:notic":"?-026J+050","b:de manha":"J+013","p:fala":"5+0358+0299+019:+014?-072J+019S+017V+025","b:minha agend":"J+019","p:minha":"=-016?+037@+012J+014L+029Q+037","p:agend":"J+019","b:as notic":"?-016J+024","p:manha":"?-022J+040","b:youtu e":"J+012","d:QUANDO+RODA":":+012L-015N+020","d:MANDAR+QUANDO":"5-0156+020;+028J+015S-015","b:e coloc":"?-016J+028","b:coloc um":"J+014","b:eu disse":"?-027J+034","p:disse":"?-018J+034","p:trein":"?-020K+035","b:crie a":"?-033K+038","p:crie":"?-028K+035","b:trein $":"J-017K+035","b:rotin trein":"?-026J-013K+046","b:^ crie":"?-028K+035","p:quero":"?-081@+030B+015D+015H-013I+013K+046L+031M+017N-020T-013U+028V-014","b:^ quero":"?-060@+030B+016D+016I-015K+047L+051N-013U+028V-014","b:quero criar":"K+012","b:nova chama":"?-019K+038","b:criar uma":"?+040K+027L-022","p:criar":"?+039K+027L-022","p:nova":"?+014K+029","b:rotin nova":"K+029","b:xroti faz":"?-025N+046","b:a xroti":"?-103I+126N+082","b:faz $":"?-020N+038","p:passo":"H+016L-022N+059","d:PASSO+XROT":"?-023H+016L-023N+070","d:MOSTRA+PASSO":"?-023N+070","b:do xroti":"?-020I-027L+022M+057","p:sao":"?+015N+016","b:quais sao":"N+016","i:PASSO":"?-030H+016L-024N+096","b:os passo":"N+028","b:xroti $":"=-022?-126H+020I+081J-016L+211M+070N+067O-018P-015S-014","p:na":"=-013?+056H+097I-023J-013L-040M+033","p:spoti":"5+030J+022","b:o spoti":"5+031?-023J+026","b:abrir o":"5+038?-026H+043","b:na xroti":"?-048H+100I-021L-037M+036N+015","i:JUNTA":"?-016H+154L-045","b:^ coloc":"L+037","d:JUNTA+XROT":"?-042H+155L-044","d:JUNTA+MANDAR":"H+025","b:coloc tambe":"H+013","p:abrir":"0+0475+0867-0138-013?-040H+053L-014","d:MANDAR+XROT":"?-032H+049L+063N-023","d:ABRIR+JUNTA":"?-012H+041","p:tambe":"H+042","b:disco no":"H+015","b:no xroti":"?-024H+058L+022","d:FECHAR+JUNTA":"?-016H+046","d:FECHAR+XROT":"?-022H+073L-018","p:tira":"0+0421+023?-025D+015I-020M+045","d:TIRA+XROT":"?-054H-013I+180L-097M+098N-038","b:o timer":"?-014I-029M+079","b:timer da":"I-022M+055","b:da xroti":"?-029I-016L-023M+082N+026","b:tira o":"0+0431+024?-034M+027","b:^ tira":"0+0421+023?-029D+015I-020M+045","b:apaga a":"I+033L-012","b:exclu o":"I+061L-015M-015","p:exclu":"I+061L-015M-015","d:CRIA+TIRA":"I+019","b:te ensin":"?-014I+019J+025","d:MOSTRA+TIRA":"?+021I+019","b:que eu":"?-035@+017A+034B+013C+013E+024G-021I+018J+024N-014","b:eu te":"I+019","b:^ exclu":"I+061L-015M-015","p:te":"I+019J+024","d:CRIA+XROT":"?+043I+015L-023N-014","b:ensin $":"I+019","b:xroti que":"I+019","b:o xroti":"?-066H-013I+088L+049M-043N+044","b:^ xroti":"?+062H-013I-024L+044M-015N-022","p:ativa":"L+025","d:RODA+XROT":"?-044I-024L+146","b:^ ativa":"L+025","b:^ comec":"L+024","p:comec":"?+014L+031","b:comec a":"L+017","b:o downl":"1+0158+025?+031","p:avisa":"1+0273-0165+0516+0297+0639+043:+015;+043<+054=-019?-067J-023P-023Q-016S-017","b:me avisa":"1-0152+0125+0426+0347+0399+026:+022;+049<+037=-015?-024J-017P-017Q-015S-016","d:BAIXAR+QUANDO":"5-0267-0148+169:+013<+019?-061","i:BAIXAR":"1+1013-0135-0307-0178+124<+015=-017?+026A-023B-012C-017E-016G+075J+013K-018O-013","p:termi":"1+018?+041","b:quand o":"1+0155+1077+0428+035:-029;-017<+021?-067J-014","b:downl termi":"1+0248-020","d:AVISA+FIM":"1+0168+079:-027","d:BAIXAR+FIM":"1+0168+073:-027?+013@-015G+033","d:FIM+QUANDO":"1+0188+121:-027=+012?-037","d:AVISA+QUANDO":"5+0606+0387+0518+0739+054:+030;+042<+042=-021?-063J-026P-024Q-018S-023","d:AVISA+BAIXAR":"1+1145-0267-0148+098<+018?-074","b:avisa quand":"5+0247+0358+020:+013<+068?-072","p:downl":"1+1158+037:-015?-016G+024J+022K-015","b:termi $":"1+024","d:BAIXAR+MOSTRA":"8+053?-028@+018A-015G+041","b:me fala":"5+0368+0259+020:+015?-076P+012S+019V+029","d:FIM+MOSTRA":"8+026@-015A+029C-014G+029","p:acaba":"8+048:-015?-036Q+043","b:baixa $":"5-0138+038:+035<+027?-031","b:quand acaba":"8+014","p:baixa":"5-0158+035:+038<+024@-023G+045","b:de baixa":"?+022@-013G+035","b:fala quand":"5+041?-019","b:termi de":"?+024","b:o jogo":"8+051","p:jogo":"8+059?+025","b:^ avisa":"7+0309+018<+019?-027","b:voce me":"9+015","b:avisa $":"5+019?+037","b:quand termi":"8+019","b:esse downl":"8+014","b:downl acaba":"8+016","d:BAIXAR+ESSE":":+032","b:quand esse":"8-019:+071?-018","p:esse":"8-019:+093B+049O-017S+013","d:AVISA+ESSE":"3+016:+168<-015?-048","d:ESSE+FIM":"8+033:-023","b:me da":"8+016T-017V+023","d:ESSE+QUANDO":":+134<-014?-012","b:da um":"8+016","b:acaba $":"8+019?-029Q+043","b:que o":"8+031>+025","p:avise":"?+039","b:assim que":"8+038?-027","b:me avise":"6+012?+032","p:assim":"8+037?-023","b:os downl":"J+028K-012","b:chama $":"8+016?+014","b:me chama":"8+020","d:ESSE+PRECO":"3+017:+110?-050","d:AVISA+PRECO":"2+0143+0658-028:+082<+057?-098","i:PRECO":"3+0618-030:+079<+055M+023O-015Q-035","d:PRECO+QUANDO":"8-026:+030<+061","b:esse preco":":+030","p:preco":"3+0488-026:+054<+061?-053","d:BAIXAR+PRECO":"1+0138-024<+038","b:avise se":"6+017?+023","b:mais barat":"<+021","b:esse produ":":+020","p:produ":"3+082:+043?-060","d:BARATO+ESSE":":+078?-023","p:mais":"1+0182+0289-012:+015<+014?-028I+033J-017L-026M+051N-015O-019Q-019R+070","d:AVISA+BARATO":"5-0189+017:+028<+067","b:barat $":"<+054","d:BARATO+QUANDO":"5-0199+021:+046<+066?-017","p:barat":"<+053","b:ficar mais":":+021<+019","i:BARATO":"5-0208-0129+020:+044<+066","p:ficar":"5-019:+024;+017<+046?-029","b:preco desse":":+022?-012","b:^ fica":"8+019:+027?-017","b:produ $":"3+083:+019?-055","d:CONFERE+PRECO":":+022","p:desse":"3+023:+014?-015B+015","p:olho":":+022","b:olho no":":+014","b:de olho":":+022","p:fica":"8+018:+025","b:desse produ":":+024?-013","d:AVISA+CONFERE":":+024","d:CONFERE+ESSE":":+023","b:fica de":":+022","p:isso":"?+026@+036B-023","p:aqui":"B+036","b:de preco":"3+017","b:isso aqui":"@+022","d:BARATO+PRECO":"<+024","p:abaix":":+016?+016","p:reais":":+017","b:# reais":":+015","b:volta $":"9+021","i:VOLTAR":"9+062","d:AVISA+VOLTAR":"9+036","d:QUANDO+REDE":"5-0129+142?-048","p:volta":"9+051","d:AVISA+REDE":"2+0873-0145-0129+110?-067","d:QUANDO+VOLTAR":"9+063?-020","d:REDE+VOLTAR":"9+063?-021","b:quand a":"9+022;+044<+017?-024","i:REDE":"2+0863-0155-0149+132?-051","b:a inter":"9+048","p:inter":"2+0863-0149+081?-034","d:MOSTRA+REDE":"9+029","b:volta a":"9+016","b:fala $":"9+014:+018?-016","b:inter me":"9+012","d:MOSTRA+VOLTAR":"9+031","b:disco abrir":"0+0485-012","b:abrir $":"0+0485+024?-015","b:fecha $":"5+089?-030","b:premi fecha":"5+022?-016","d:AVISA+FECHAR":"5+0767-0148-014","b:avise quand":"5+015?+014","p:premi":"5+022?-016","d:FECHAR+QUANDO":"5+0957-0158-016?-022J+017","b:o premi":"5+022?-016","b:passa de":"6+022;+023?+023S-015","d:MEMORIA+QUANDO":"6-016;+104Q-014","b:# por":"5-0126+0327+014;+031","b:avisa se":"6+0297+0238-0179+024;+031?-020","b:a memor":";+060Q+023","p:por":"5-0146+0307+012;+029=+032?+021S-013V+014","i:MEMORIA":"4+0506-0197-0159-012;+094=-020?-085O-030P-026Q+201R+055S-016V-014","d:MANDAR+MEMORIA":";+044","p:passa":"6+020;+028?+027A+025S-016","d:AVISA+MEMORIA":"4+0546-0167-012;+103?-031Q-015","b:cento $":"6+0327+015;+022","p:cento":"5-0126+0327+014;+031?-017V+016","b:memor passa":";+029","b:por cento":"5-0126+0327+014;+031?-018V+016","b:se a":"6+0229+018;+026?+021S-015","p:memor":"4+0516-013;+068=-016?-030O-028P-017Q+109R+057S-013","p:chega":"3+0166+016;+015","i:VEIO":"3+0156+015;+014?-037E+081","d:AVISA+VEIO":"3+0166+016;+015","d:DISCO+VEIO":"7+014","b:disco chega":"7+014","i:DISCO":"5-0227+1128-012?-094O-020P+202","d:DISCO+QUANDO":"5-0207+117P-015","d:QUANDO+VEIO":"6+016;+015","b:chega em":";+017","d:AVISA+DISCO":"5-0207+117P-015","b:proce passa":"6+041?-020","b:se o":"6+0317+019","d:CPU+MANDAR":"6+041?-020","p:proce":"6+062?-049R+026S+057","d:AVISA+CPU":"6+097;-014?-032","d:CPU+QUANDO":"6+097;-014?-031","i:CPU":"6+0957-013;-015?-065R+033S+057","b:o proce":"6+063?-059R+015S+043","b:^ nao":"1+0202+0303+015?-024I+056L-021","b:downl $":"1+095J+013","p:nao":"1+0162+027=-015?+053F+017I+027L-032M+047N-014U+017","b:avisa do":"1+048?-030","p:preci":"2+0163+014?+023M+026Q-019","d:AVISA+PARA":"1+0702+0643+1034+0468-028:-031?-092","b:mais avisa":"1+014","b:do downl":"1+076?-040","d:BAIXAR+PARA":"1+0988-026?-032","b:nao preci":"2+0163+015?-033M+026","b:preci mais":"2+0163+016?-035M+026","d:PARA+PRECO":"2+0153+083:-025?-061M+026","i:PARA":"1+0602+0573+0944+0418-0349-015:-037=-027?+060F+012H-018I+087J-019L-065M+035N-030O-021Q-015S-012T+023V-014","b:cance o":"3+0528-024","p:cance":"1+0213+0518-024","b:da inter":"2+061?-020","b:inter $":"2+0883-0139+013?-030","b:o aviso":"0+0411+0412+0483+0404+0478-026?-084","b:^ cance":"1+0213+0518-024","p:aviso":"0+0411+0522+0473+0554+0468-025:-020?-082","b:aviso da":"1-0132+0263-0284+050","d:PARA+REDE":"2+0903-013?-033","b:como ta":"N+020O+014","p:como":"=-014>+017?+013I-028K-014L-062N+083O+118","b:do pc":"O+031Q+019","b:pc $":"?-026O+051R+021","p:pc":"=-013?-054J+012O+095Q+018R+026S+058","b:ta a":"N+021","b:saude do":"?-020O+037","i:SAUDE":"?-057O+137S-021","i:PC":"=-046?-111E-015J+013N-013O+247Q+016R+022S+064","b:a saude":"?-022O+037","p:saude":"?-041O+067","b:^ como":"I-022K-014L-053N+063O+104","d:PC+SAUDE":"?-090O+139","b:o compu":"O+036","b:esta $":"?-048O+053","b:como o":"?-046O+053","p:compu":"=-033?-038O+125P+012","d:ESSE+PC":"?-029O+036S+016","p:esta":"O+052","b:compu esta":"?-050O+053","b:compu $":"=-030?-034O+075P+015S+020","d:PC+TESTE":"=-030O+038","b:up do":"=+020>-022?-017O+026","d:CONFERE+PC":"=-024?-023O+065","b:do compu":"=-023?-027O+046S+022","p:meu":"=-037?-086@+066D+031E+014F+039J-013N-014O+103P+042Q-024R-017S+043","p:bem":"=-024?+022O+063V-014","b:^ meu":"?+050O+016P+035Q-017S+018","b:bem $":"?+013O+038V-013","b:pc ta":"?-090O+075Q+034R-013S+052","b:ta bem":"=-023?+023O+043V-013","b:meu pc":"?-025O+064Q-014S+030","p:video":"?+039@-037B+038S+028","i:QUENTE":"?-045O-073S+259","i:GPU":"?-047@-037B+037S+132","b:da placa":"?-037S+046","d:ARQUIVO+GPU":"?+037@-037B+038S+028","b:video $":"S+017","b:de video":"S+032","d:GPU+QUENTE":"?-081S+138","p:tempe":"?-033O-019S+089","b:placa de":"S+032","d:GPU+MOSTRA":"?-020S+032","b:a tempe":"O-018S+038","b:tempe da":"?-049S+059","d:MOSTRA+QUENTE":"O-020S+046","d:ARQUIVO+QUENTE":"S+034","p:placa":"?-046S+082","b:quent $":"O-018S+031","d:PC+QUENTE":"?-022O-067S+121","b:ta quent":"O-023S+045","b:o pc":"?-023J+017O+022Q+015S+017","p:quent":"?+017O-024S+039","p:graus":"?+015S+024","p:gpu":"?-038S+054","d:QUENTE+TAXA":"?-015S+038","b:quant graus":"?-015S+038","b:a gpu":"?-022S+035","b:gpu $":"?-019S+026","d:GPU+TAXA":"S+016","b:graus ta":"?-012S+025","p:livre":"?-048P+078Q+016","p:espac":"7+021O-013P+064","d:LIVRE+TAXA":"?-088P+100Q+040","b:quant de":"?-024P+016Q+042","p:tenho":"?-026P+028Q+021","i:LIVRE":"?-061O-015P+148Q+033","b:espac livre":"?-015P+039","d:DISCO+LIVRE":"?-050O-012P+096","d:DISCO+TAXA":"?-017P+051","b:eu tenho":"Q+023","b:no hd":"7+013?-023P+030","p:hd":"7+039?-042P+067","b:hd $":"7+013?-023P+030","b:de memor":";+013?-092Q+132","d:MEMORIA+TAXA":"?-024P-018Q+100","b:livre $":"?-022P+019Q+018","d:LIVRE+MEMORIA":"P-015Q+043","b:memor ta":"?-012Q+028","i:PESA":"?-078O-016R+168","d:MEMORIA+MOSTRA":"R+042","p:gasta":"R+014","b:memor $":"4+052=-012?-013O-013Q+017R+069","b:mais memor":"?+020Q-014R+018","d:CRIA+MEMORIA":"R+018","d:MEMORIA+PESA":"?-033Q+013R+069","d:MOSTRA+PESA":"?-073R+144","p:progr":"J+020R+039","d:CRIA+PESA":"?-020R+040","b:que ta":"?-024A+015R+051","d:MOSTRA+PC":"P+014R+042S+026","b:pc pesad":"R+021","b:pesad $":"R+021","d:PC+PESA":"?-025O-013Q+018R+038","p:deixa":"R+020","p:pesad":"R+021","b:deixa o":"R+020","b:ta deixa":"R+021","p:arqui":"8+015?-029@+014B-021C+020E+039G+059","b:arqui pro":"@+031","p:pro":"=-013?-091@+051A+046B+036C+073D+033E-057F+079G+046J-015L+030N-014P-014","p:manda":"?-057@+058A+034B+038C-038D+061E-021F+044G+030L+021N-019","d:ARQUIVO+ESSE":"@+063","b:manda esse":"@-029B+044","i:CELULAR":"5-0128-013:-018<+015=-021>-014?-095@+088A+057B+058C+044D+056E+090F+066G+035H-012J-026K-015L-016N-021O-031P-020Q-013R-016S-018U-015V-012","b:celul $":"=-013?-069@+117A+022B+049C+045D+048E+081F-048J-016N-012O-014","d:CELULAR+ESSE":"?-060@+046A+023B+103","d:ESSE+MANDAR":"@+045A+023B+057","d:ARQUIVO+MANDAR":"@+085A-019F-014G+037S-017","b:esse arqui":"@+042B-013","b:pro meu":"@+044C+017D+022E-013G+018","b:^ manda":"?-027@+050B+046C-028D+019E-017F+051G+028L+022N-018","d:CELULAR+MANDAR":"?-170@+095A+071B+032C+058D+064F+035G+045J-016","p:celul":"=-018?-068@+058A+030B+053C+032D+037E+085F+071G+035J-021K-014L-014N-017O-020P-017R-013S-016U-012","b:meu celul":"?-062@+054D+037E+020F+045G+015","d:ARQUIVO+CELULAR":"?-070@+088A-019E+064F-015G+036","b:eu copie":"A+026","i:COPIADO":"?-013@-033A+125B-015","d:COPIADO+MOSTRA":"A+049","d:COPIADO+MANDAR":"?-019@-033A+126B-015","b:copie pro":"A+020","b:pro celul":"?-048A+033B+041C+044E-037F+032G+027","p:copie":"@-013A+062B-013","b:manda o":"?-016@+075B+019C-017D-015F-019","d:CELULAR+COPIADO":"?-020@-033A+126B-015","d:CELULAR+MOSTRA":"?-056A+036B+029C+072D-016E+075G+023N-013O-016","b:pro iphon":"?-032A+019C+015D+022","p:iphon":"<+025?-022@+021A+022C+013D+020","p:copia":"?+013A+083C-014","b:texto copia":"A+030","d:COPIADO+ESSE":"A+037","b:copia pro":"A+017","b:esse texto":"A+017","b:iphon $":"?-018@+022A+023C+013D+021","p:texto":"?+014@-037A+073B-012F+043","b:^ passa":"A+027","b:esse link":"@-014B+028","d:ESSE+LINK":"@-046B+123","d:LINK+MANDAR":"?-013@-040B+102","d:CELULAR+LINK":"?-038@-049B+150","i:LINK":"?+068@-052B+141","p:link":"@-025B+043","p:envia":"@+040","b:^ envia":"@+030","b:pagin pro":"B+017","p:pagin":"?+016B+044","b:essa pagin":"?-017B+040","b:e manda":"?-016D+044","b:um print":"?-021D+056","p:print":"?-013D+071","d:MANDAR+TIRA":"D+017","b:manda pro":"?-046@-054A+017D+028F+077G+046","b:print e":"D+024","d:MANDAR+PRINT":"?-029@-039D+123","d:CELULAR+TIRA":"D+017","d:PRINT+TIRA":"?+012D+016","d:CELULAR+PRINT":"@-043D+128","b:da tela":"?-021@-016D+068","b:print da":"?-016D+031","b:tela pro":"?+015@-013D+019","b:manda um":"@-015D+028","d:BAIXAR+CELULAR":"<+013?-016A-017G+084","b:o ultim":"=-015>+028@-033G+070","b:ultim downl":"G+029","d:BAIXAR+MANDAR":"A-017G+083","d:CELULAR+ULTIMO":"@-032G+071","d:MANDAR+ULTIMO":"@-032G+071","d:BAIXAR+ULTIMO":"@-016G+045","p:pdf":"?+015@+027","b:meu iphon":"@+014","b:pdf de":"@+019","b:envia o":"@+033","p:matem":"=-017?+021","b:no meu":"?-051@+039A+016D+014F+037","p:prova":"J+017","b:de matem":"=-017?+021","b:o segun":"@+046","p:segun":"?+037@+046","b:segun pro":"@+046","b:mande pro":"@-020A-019C+098E-021","p:mande":"?-016@-026A-022C+085E+017","b:eu mande":"?-012@-023A-013C+049E+022","b:arqui que":"@-025E+016G+040","d:MOSTRA+VEIO":"?-022E+056","b:viera do":"E+017","d:CELULAR+VEIO":"?-049E+083","b:os arqui":"E+013","p:viera":"E+017","b:do celul":"?-029@-019C-017E+124","d:ARQUIVO+VEIO":"E+023","b:mande do":"C-014E+038","b:^ abre":"?+021B+019E+025J-016T-029U+032","d:ABRIR+CELULAR":"?-025B+020E+027","p:ver":"?+014L+027U+030","p:pra":"8+013H+027K+029N+017","b:^ da":"O+014","b:da uma":"?-013O+015","p:geral":"=+014","b:um teste":"=-016?+030","d:CONFERE+RODA":"=+017","b:de voce":"=+050?-040","b:quero um":"?-015D+021","b:verif se":"=-013?+022","p:parte":">+014M+018","b:funci $":"=+059","b:sera que":"=+019?-013","p:algo":"=+018?-021O+014","b:^ sera":"=+019?-013","b:algo quebr":"=+019?-013","b:que tem":"=+018?-037E+037N+013","b:tem algo":"=+018?-022O+014","d:FUNCIONA+MOSTRA":"=+031?-024","p:sera":"=+019?-013","b:ta com":"=+040?-022O+015","b:com algum":"=+040?-025O+015","p:probl":">+050?-034O+014","p:com":"7+033=+018?+035O+051U-012","b:probl $":">+034?-028O+014","b:algum probl":">+042?-030O+014","b:com voce":"?+020","d:FUNCIONA+TESTE":"=-028>+051","p:foi":">+026?+021V+012","b:foi o":">+027","b:do check":">+030","b:qual foi":"V+015","b:erran $":"U+015","b:quant voce":"V+013","b:sua porce":"V+014","p:acert":"?-036V+069","b:fala a":"?-018S+021V+032","b:acert $":"?-016V+032","b:de acert":"V+023","d:ACERTO+TAXA":"?-020V+040","d:ACERTO+MOSTRA":"V+023","d:ACERTO+VOCE":"?-036V+069","i:ACERTO":"?-036V+069","d:ERRO+PARA":"?-014T+032","b:voce nao":"?-013U+021","d:MOSTRA+PARA":"?+044U+019","d:PARA+VOCE":"?-019T+032","b:enten $":"U+017","b:nao enten":"U+022","b:ver os":"U+016","b:quero ver":"U+031","b:a conta":"T+020","b:dos seus":"?-015T+053U-024","p:zera":"T+020","b:conta dos":"T+020","p:dos":"?+016E-013P+015T+052U-025","b:^ zera":"T+020","b:zera a":"T+020","p:conta":":+012?+024T+019","p:bota":"?-019H+031","b:bota o":"L+012","p:foco":"?+016","b:escur e":"J+013","b:um modo":"J+014","b:^ sempr":"J+019","p:sempr":"J+019","b:disco e":"J+023","b:a steam":"5+031?-023H+027J+020","b:abre a":"T-028U+036","b:e volum":"?-032J+047","b:sempr que":"?-013J+019","p:steam":"5+030H+026J+019","d:ABRIR+VEIO":"?-012E+013","b:e fala":"J+014","b:fala as":"J+014","p:desli":"?+033J+020O-026","b:desli o":"?+028J+020O-026","p:dia":"?+017J+018","p:obs":"J+015","b:o obs":"J+015","d:CRIA+FECHAR":"J+014","d:MANDAR+VOCE":"C+028","b:o modo":"J+014","p:pesqu":"?+059V-013","p:mim":"N+015","b:pra mim":"?-020N+016","b:nova $":"?+027","b:tem no":"N+015","b:tocar uma":"H+014","p:calma":"H+014","b:uma music":"H+014","b:^ adici":"H+048L-016","b:adici tocar":"H+014","b:music calma":"H+014","d:ARQUIVO+JUNTA":"H+014","p:adici":"H+048L-016","p:tocar":"?-018H+039J+015L-014","b:calma na":"H+014","d:ARQUIVO+XROT":"H+014","d:FECHAR+MANDAR":"?-016H+034J+014L-013","b:^ bota":"H+031","b:remov o":"I-012M+028","b:volum do":"I-018M+047","b:^ remov":"I+017L-015M+020","p:remov":"I+017L-015M+020","b:^ delet":"I+064L-021M-019","p:delet":"I+064L-021M-019","b:delet a":"I+019","b:^ inici":"=+042>-020?-028L+037","p:inici":"=+041>-020?-023L+037","b:minha xroti":"?+024L+032","b:inici minha":"?-015L+038","p:entra":":+012L+013","b:^ entra":"L+014","b:baixa me":"?+025","d:CELULAR+QUANDO":"<+024","b:no celul":"@+020B+014D+013","d:AVISA+CELULAR":"<+024?+030E-013","d:CELULAR+FIM":"?-013@-014A+030C-014G+030","p:estiv":"5-0187+0348+030","b:gta estiv":"8+019","b:o gta":"8+019","b:estiv baixa":"8+019","p:gta":"8+023","p:atual":"?+013","p:valor":"5+024:+012","b:o arqui":"8+016G+029","d:ARQUIVO+QUANDO":"8+016J+037S-015","d:ARQUIVO+AVISA":"8+017?+025S-014","d:ARQUIVO+BAIXAR":"8+016G+040","p:cair":"9+024<+017?+015","b:o preco":"3-0158-023:+028<+064?-021","b:monit o":"3-012:+024","b:^ monit":"3-012:+024","p:monit":"3+017:+034?-038","p:menos":"7+048","b:menos de":"7+048?-016","b:entra em":":+013","d:ESSE+RODA":":+013","d:BARATO+RODA":":+013","b:preco da":"8-013<+026","b:rtx #":"8-014<+050","b:da rtx":"8-013<+026","b:# baixa":"8-021<+040","p:rtx":"8-014<+050","b:inter cair":"9+017","d:BARATO+REDE":"9+033","b:cair $":"9+016<+023","b:eu fecha":"5-041?+057","b:disco me":"5-041?+052","b:o valor":"5+024","p:for":"5+032?+013","p:abert":"?+015","b:a ram":";+027?-018Q+023","b:ram passa":";+016","p:ram":";+038?-041P-013Q+095","p:sobra":"7+013?-031P+045","d:AVISA+LIVRE":"7+013","p:gb":"7+013","b:# gb":"7+013","b:gb no":"7+013","b:sobra menos":"7+013","d:LIVRE+QUANDO":"7+013","b:se sobra":"7+013","b:quase cheio":"P+020","b:estiv quase":"7+013","b:disco estiv":"7+013","d:AVISA+CHEIO":"5-0166+0197+028;+035","d:CHEIO+QUANDO":"5-0166+0197+028;+035","p:cheio":"?-016P+041","b:cheio $":"?-016P+041","d:CHEIO+DISCO":"7+033?-062P+096","p:quase":"?-026P+034Q+019","b:de avisa":"1+021?-017","b:^ para":"1+0193+030?-025","p:para":"1+0163+027?+070","b:para de":"1+0193+030?-035","b:daque produ":"3+054?-032","p:daque":"3+054?-032","b:aviso daque":"3+054?-032","b:como e":"?-025I-016L-029N+074O+013","b:o meu":"?-038O+044S+016","b:meu compu":"?-045O+067P+015","b:e que":"O+015","b:ta o":"?+019S+026","b:compu ta":"?-017O+028","b:maqui $":"?-019O+026","b:saude da":"?-019O+026","p:olhad":"O+015","p:maqui":"?-019O+026","b:olhad na":"O+015","b:da maqui":"?-019O+026","d:CONFERE+SAUDE":"?-015O+023","b:uma olhad":"O+015","b:na saude":"O+015","b:com o":"O+037","d:PC+TUDO":"?-015O+028","b:^ ta":"=+046O+023S-015","b:tudo bem":"=-015O+020","b:bem com":"=-021O+020","b:video ta":"?-018S+026","b:^ minha":"=-013?+033Q+040","b:ta esque":"?-018S+025","b:minha placa":"S+014","p:esque":"4+053?-024I+063L-031N-012T+031","d:CPU+QUENTE":"?-025S+061","b:em quant":"S+026","d:CPU+TAXA":"S+024","b:^ em":"U+015","b:proce $":"R+028","b:tempe do":"O-017S+038","b:meu hd":"P+022","b:ta cheio":"P+022","b:hd ta":"?-017P+037","b:ssd $":"?-032P+052","p:gigas":"7+048?-044P+044","p:ssd":"?-055P+084","b:no ssd":"?-028P+038","b:quant gigas":"?-029P+045","b:espac sobra":"P+013","b:sobra no":"?-031P+044","b:no pc":"O-013R+025","d:DISCO+PC":"P+022","d:LIVRE+PC":"P+022","d:PC+TAXA":"Q+019","d:CHEIO+MEMORIA":";+037?-030Q+057","d:MEMORIA+PC":"?+025O-022Q+028","b:^ a":"=-017H+014I-025M+044O-014Q+060S+043","b:ta cheia":"Q+020","d:CHEIO+PC":"Q+020","b:cheia $":"Q+036","b:memor do":"Q+020","b:eu to":"B+023Q+013","p:to":"?-022B+023J+014Q+027","b:to usand":"Q+022","b:usand $":"Q+032","d:PESA+TAXA":"Q+040","p:usand":"?-031Q+021R+044","b:de ram":"Q+026","b:ram eu":"Q+013","b:progr ta":"?-014R+030","b:^ que":"S+019","p:joga":"A+041B-012","b:arqui no":"@+016","b:^ joga":"A+019","b:me manda":"@+020","p:foto":"D+017E+012","b:essa foto":"@+014","b:um texto":"A+015","b:ele pro":"A+015","b:copie um":"A+015","b:^ copie":"A+029","b:texto manda":"A+015","p:ele":"?+061A+014J-015N+013","b:manda ele":"A+015","b:o texto":"@-030A+042F+045","b:texto que":"A+019","p:aba":"?+029","p:dessa":":+022?-019U+012","b:o link":"B+015","b:video aqui":"@-035B+039","b:aqui pro":"@-035B+039","d:CELULAR+GPU":"@-035B+039","d:ESSE+GPU":"@-035B+039","b:esse video":"@-035B+039","d:GPU+MANDAR":"?+028@-035B+039S-014","b:tela $":"?+015","p:acabe":"A+038","b:acabe de":"A+038","d:FIM+MANDAR":"8+015?-013@-014A+030C-014G+029","b:celul o":"?-017@-035F+046G+033","b:eu acabe":"A+038","b:pao e":"F+036","b:celul compr":"F+036","b:compr pao":"F+036","p:leite":"?-015F+057","b:leite $":"F+036","p:compr":"?+024F+035","b:e leite":"F+036","p:pao":"?-013F+056","p:histo":"T+020","b:^ trans":"?+012G+023","b:trans o":"G+024","p:trans":"?+023@-014A+015G+022","b:fotos que":"E+018","b:as fotos":"E+018","p:fotos":"E+017","b:que veio":"?-021E+033","b:veio do":"?-023E+033","p:pasta":"?+018","p:veio":"?-019E+033","d:AVISA+TESTE":"?+015","d:AVISA+TUDO":"8+020?-014","b:^ check":"=+081>-031?-041","b:voce mesmo":"=+052?-042","b:mesmo $":"=+051?-035","p:mesmo":"=+046","b:por uma":"=+023?-019","b:confe suas":"=+023?-019","b:uma por":"=+023?-019","b:funco uma":"=+023?-019","b:uma $":"=+023?-019","b:erra muito":"?-014V+026","p:erra":"?-017V+045","b:voce erra":"?-019V+045","p:mes":"?-013V+035","b:mes $":"?-013V+035","b:indic de":"V+012","b:qual e":"?-021N+043","b:seu indic":"V+012","b:o seu":"V+017","p:indic":"V+012","d:ESSE+MOSTRA":":+015?+014B+025U+021","b:e o":"?+024N+013","b:quant por":"V+017","b:voce acert":"V+017","b:em quais":"U+016","b:quais pedid":"U+016","b:seus $":"T+020","b:^ limpa":"T+083U-056","b:erros seus":"T+020","b:histo de":"T+020","p:limpa":"T+083U-056","b:o histo":"T+020","b:limpa o":"T+020","p:nome":"?+045","p:rock":"?-014J+019","p:monta":"?-025K+027","b:^ monta":"?-015J+021","p:reuni":"F+030","b:chrom $":"5+024?-016J+025","b:monta uma":"?-014K+028","p:bluet":"J+012","p:hora":"L+039","b:vez que":"J+014","p:toda":"J+014","p:vez":"J+013","b:^ toda":"J+014","b:o bluet":"J+012","b:toda vez":"J+014","p:signi":"?-012J+015","b:signi abrir":"?-012J+015","b:code e":"?-012J+015","b:modo progr":"?-012J+015","b:progr signi":"?-012J+015","b:e abrir":"?-012J+015","b:pra fecha":"H+027","b:modo foco":"?+015","b:ta na":"N+018","b:passo da":"N+012","b:a calcu":"H+012","p:inclu":"H+012","b:abrir a":"5+014H+012","b:calcu na":"H+012","b:^ inclu":"H+012","p:calcu":"H+012","b:inclu abrir":"H+012","b:youtu da":"I-021M+049","p:retir":"I-014M+040","b:^ retir":"I-014M+040","b:retir o":"I-014M+040","b:coloc no":"L+022","b:^ termi":"8-027?+032","b:de insta":"8+017","b:insta $":"8+024","p:insta":"8+041?+015","b:compl $":"=+025?-016","d:BAIXAR+TUDO":"8+020?-013","b:preco $":"3+048?-031","p:desco":":+020","b:quand essa":":+021","d:GPU+QUANDO":"?+026S-014","d:AVISA+GPU":"?+022S-014","b:acomp o":":+022?-015","b:preco dessa":":+022?-015","b:cadei $":":+022?-015","p:acomp":":+022?-015","b:^ acomp":":+022?-015","b:dessa cadei":":+022?-015","p:cadei":":+025?-015","b:conex volta":"9+013","b:a conex":"9+039","p:conex":"9+039","b:steam fecha":"5+018","b:ram ficar":";+012","b:ficar cheia":";+012","b:cpu bater":"6+033","b:a cpu":"6+033","b:bater #":"6+033","p:cpu":"6+033?-014","p:bater":"6+033","b:esque o":"4+054?-023","b:da memor":"4+054Q-012","b:^ esque":"4+053?-035I+064L-030T+031","d:MEMORIA+PARA":"4+055?-016","b:nao quero":"2+014?-027I+028L-019M+028","b:mais ser":"1+013","b:ser avisa":"1+012","b:quero mais":"2+014?-027I+028L-019M+028","b:como anda":"?-035O+044","p:anda":"?-038O+049","b:anda meu":"?-035O+044","b:legal $":"?-035O+055","b:ta legal":"?-035O+055","p:legal":"?-035O+055","b:do meu":"?-045E+049P+015S+017","b:a situa":"?-021O+028","b:situa do":"?-021O+028","p:situa":"?-021O+028","d:MOSTRA+SAUDE":"?-025O+041","b:ta muito":"?+019","b:gpu ta":"?-019S+028","b:muito quent":"?+019","b:placa $":"?-032S+039","b:^ tempe":"?-027S+032","b:ainda tem":"?-027P+036","p:ainda":"?-052O+025P+077","p:falta":"7+022?+024","p:enche":"7+021;+015?-016","b:o ssd":"?-028P+042","b:quant falta":"?+015","p:lotad":"?-021P+032","b:ta lotad":"?-021P+032","b:ssd ta":"?-021P+032","b:lotad $":"?-021P+032","p:uso":";+013?-065Q+081","b:uso de":";+014?-066Q+073","b:^ uso":"?-064Q+074","d:CPU+PESA":"?-021R+038","d:CPU+MOSTRA":"?-012R+035","p:consu":"R+031","b:qual progr":"R+022","b:ta consu":"?-017R+031","p:image":"@+018","b:essa image":"@+018","b:manda essa":"B+019","b:image pro":"@+018","b:quero esse":"B+014","p:selec":"@+027","b:arqui selec":"@+027","b:selec pro":"@+027","b:manda a":"@+027G-013","b:ta copia":"A+016","p:depoi":"?+042","b:to vendo":"B+020","d:LINK+MOSTRA":"B+050","b:o site":"B+020","b:site que":"B+020","p:vendo":"B+020","b:vendo pro":"B+020","p:site":"?+020@-014B+035","b:captu da":"D+019","b:uma captu":"D+019","b:tela e":"D+040","p:captu":"D+019","b:tela no":"D+020","b:eu baixe":"@+046G-019","p:baixe":"@+032","b:ultim arqui":"@-026G+041","d:ARQUIVO+ULTIMO":"@-026G+041","d:CELULAR+VOCE":"C+028","p:ja":"?+016A-013C+063","b:ja mando":"C+028","b:voce ja":"C+028","p:mando":"C+027","b:mando pro":"C+028","b:do iphon":"<+026E+013","b:exami $":"=+039?-034","p:exami":"=+039?-034","b:se exami":"=+039?-034","b:funci bem":"=+014","p:conti":"?+016","b:diagn $":"=+036?-029","b:como foi":">+020","b:no check":">+022","b:probl no":">+016","b:erra $":"V+019","b:ontem $":"?+032V-021","p:ontem":"?+035V-021","b:onde voce":"U+025V-014","p:onde":"?+021U+024V-015","b:a lista":"?-014@+033T+035U-017","b:lista dos":"T+036U-017","d:ABRIR+ERRO":"T-027U+037","b:anter $":"T+033","b:erros anter":"T+033","p:anter":"T+033","b:esque os":"T+033","b:rotin manha":"J+018","b:dia clima":"J+018","b:tecno $":"J+017","b:manha bom":"J+018","p:tecno":"J+017","p:bom":"J+026O+019","b:notic de":"J+017","b:bom dia":"J+017","b:de tecno":"J+017","b:clima e":"J+018","b:e notic":"J+018","d:ARQUIVO+PC":"?-021J+027","b:bloqu o":"?+013J+026O-013","p:bloqu":"?+040J+025O-014","b:e bloqu":"?-014J+018","d:PC+QUANDO":"J+022","p:vou":"?+023J+019","b:tocar lofi":"H+025","p:lofi":"?-020H+025J+025","b:spoti timer":"?-016J+018","b:# horas":"?-014J+018","b:disco fecha":"?-023J+026","b:prova fecha":"?-016J+018","p:horas":"J+017","b:modo prova":"?-016J+018","b:horas $":"J+018","p:filme":"?+012","p:lixei":"J+028K-012","p:organ":"J+028K-012","b:esvaz a":"J+028K-012","b:organ os":"J+029","p:esvaz":"J+028K-012","d:BAIXAR+ROTINA":"J+029","b:a lixei":"J+028K-012","b:quero uma":"?-017K+019","b:rock e":"?-013J+017","p:toca":"?-034J+046","b:trein toca":"J+013","p:parti":"J+012","b:falar parti":"J+013","b:parti trein":"J+013","b:toca rock":"J+013","p:apren":"?+015","p:cafe":"?-020J+013K+019","b:rotin cafe":"J+017","b:o paint":"?-014J+016","p:abrin":"?-014J+016","p:tocan":"?-013J+016","p:paint":"?-014J+016","p:desen":"?-013J+016","p:jazz":"?-014J+016","b:e tocan":"?-014J+016","b:tocan jazz":"?-014J+016","b:monta o":"?-014J+016","b:abrin o":"?-014J+016","b:jazz $":"?-014J+016","b:desen abrin":"?-014J+016","b:paint e":"?-014J+016","b:modo desen":"?-014J+016","p:sabad":"?-013K+028","b:quero monta":"?-013K+028","b:de sabad":"?-013K+028","b:sabad $":"?-013K+028","b:e a":"?-019I-016L-029N+104","b:faz o":"?-012N+023","b:que $":"N+024","b:word $":"H+015","b:passo na":"H+020","b:o word":"H+015","d:MANDAR+PASSO":"H+015","b:poe um":"H+015","b:xroti abrir":"H+023","d:ABRIR+PASSO":"H+014","b:^ poe":"H+015","b:um passo":"H+020","p:word":"H+015","p:poe":"H+015","b:adici modo":"H+022","d:JUNTA+ROTINA":"H+029L-013","d:ROTINA+XROT":"H+029L-013","b:escur no":"H+022","b:youtu do":"M+020","b:remov a":"I+030","b:ver no":"L+028N-014","b:manda ver":"L+028N-013","b:^ hora":"L+039","b:hora do":"?-014L+039","b:execu a":"L+012","b:pro xroti":"L+041","p:minec":"5+016","d:BAIXAR+VEIO":"8+016","b:me notif":"8+014","b:downl chega":"8+016","p:notif":"8+014","b:notif quand":"8+014","p:pront":"8+020","b:ficar pront":"8+017","b:jogar me":"8+017","b:pront pra":"8+017","b:pra jogar":"8+017","b:jogo ficar":"8+017","p:jogar":"8+017","b:elden ring":"8+016","p:elden":"8+016","b:ring tiver":"8+016","b:tiver insta":"8+016","p:ring":"8+016","p:tiver":"5-0169+018:+015?-016","b:o elden":"8+016","b:e me":"8+018","p:vigia":"3+025?-014","p:custa":"?+019Q-013","p:ps5":":-014<+046","b:ps5 ficar":"<+032","b:ficar barat":"<+032","b:um ps5":"<+032","b:quand um":"<+032","p:novo":"9+019E+031","b:tiver inter":"9+020","b:novo $":"9+019?+019","b:quand tiver":"9+020","b:de novo":"9+019","b:inter de":"9+020","d:REDE+VOCE":"9+015","b:photo abrir":"5+015","b:o photo":"5+015","p:photo":"5+015","b:epic games":"5+018","b:games fecha":"5+018","b:o epic":"5+018","p:epic":"5+018","p:games":"5+018","b:memor enche":";+016","b:enche $":"7+021;+015","d:DISCO+MANDAR":"7+016","b:o hd":"7+027P+015","b:hd passa":"7+016","d:CPU+VEIO":"6+023","d:CHEIO+VEIO":"6+023","b:no limit":"6+022P+015","p:limit":"6+021P+015","d:CHEIO+CPU":"6+023","b:proce chega":"6+023","b:chega no":"6+023","b:limit $":"6+022P+015","p:desat":"2+029","b:de inter":"2+029","b:^ desat":"2+029?-013","b:aviso de":"1+0492+0288-024?-032","b:desat o":"2+029?-013","b:vigia aquel":"3+025?-014","b:mais vigia":"3+025?-014","p:aquel":"3+056?-037","b:aquel produ":"3+025?-014","b:ve como":"O+013","p:statu":"?-013O+017","b:statu do":"?-013O+017","b:^ statu":"?-013O+017","p:pegan":"?-022S+031","b:pegan fogo":"?-022S+031","b:fogo $":"?-022S+031","b:proce ta":"?-026S+042","p:fogo":"?-022S+031","b:ta pegan":"?-022S+031","b:ta super":"O-026S+037","p:super":"O-026S+037","b:super $":"O-026S+037","b:cabe coisa":"P+015","p:cabe":"?-012P+019","b:ainda cabe":"?-012P+019","b:^ ainda":"?-034P+044","b:coisa no":"P+015","b:c $":"?-023P+030","b:quant giga":"?-023P+030","p:c":"7+028?-034P+030","p:giga":"?-022P+030","b:giga sobra":"?-023P+030","b:no c":"?-023P+030","b:ram ta":"?-045Q+076","b:quant memor":"Q+027","b:ta em":"S+012","b:talo $":"?-013Q+024","b:ta no":"?-013Q+024","b:no talo":"?-013Q+024","p:talo":"?-013Q+024","b:quem ta":"Q-019R+039","p:tanta":"?-014Q-019R+047","p:quem":"?+015Q-019R+039","b:usand tanta":"Q-019R+039","b:^ quem":"Q-019R+039","b:tanta memor":"?-014Q-019R+047","b:ta usand":"?-020R+046","b:consu o":"R+017","b:passa pro":"A+019","b:de copia":"A+039","b:copia $":"A+019","b:joga o":"A+021","b:copia no":"A+021","b:desse site":"B+016","b:foto da":"D+018","b:uma foto":"D+018","d:ARQUIVO+PRINT":"@-017D+029","b:manda uma":"@-012D+025","b:a tela":"?+046","b:que baixe":"@-015G+026","b:baixe agora":"@-015G+026","b:agora pro":"@-015G+026","p:agora":"@-015G+026","p:ligar":"?-014F+043","b:^ escre":"F+042","b:pro denti":"?-014F+043","p:escre":"?+015F+042","p:denti":"?-014F+043","b:escre no":"?-013F+043","d:CELULAR+RODA":"F+042","b:denti $":"?-014F+043","b:celul ligar":"?-014F+043","b:ligar pro":"?-014F+043","p:terce":"@+022","b:terce pro":"@+022","b:o terce":"@+022","b:arqui eu":"@-015C+030","b:quais arqui":"@-015C+030","b:coisa do":"?-014E+026","p:chego":"E+032","b:^ chego":"?-014E+026","b:chego algum":"?-014E+026","b:se tem":"=-019?+025","b:o check":">+051?-040","d:ABRIR+TESTE":"=+037?-019","b:do $":"=+042>-020","b:inici o":"=+043>-020?-015","d:ABRIR+CONFERE":"=+036?-015","b:^ le":"N+016","p:le":"N+016","b:comig $":"=-020V+027","b:muito comig":"?-015V+027","b:voce tem":"?+015V+025","b:tem errad":"?-016V+031","b:errad muito":"?-015V+027","p:comig":"=-020V+031","b:^ de":"?+018","p:cada":"?+024","p:das":"?+036E-012","d:ESSE+PARA":"3+036:-025?+020","d:PARA+TUDO":"1+012","d:ERRO+TUDO":"T+013","b:cria a":"?-020K+037","p:whats":"J+013","b:o whats":"J+013","b:toca pagod":"?-023J+027","b:rotin banho":"?-041J+014K+036","b:^ rotin":"?-028J+034","b:pagod volum":"?-023J+027","b:banho toca":"?-023J+027","p:pagod":"?-023J+027","p:banho":"?-041J+014K+036","p:acabo":"G+025","b:code fecha":"5+015?-012","b:xroti pra":"?-012H+024","b:quant passo":"L-012N+030","d:TAXA+XROT":"L-012N+030","b:tem a":"L-012N+028","b:passo tem":"L-012N+030","d:PASSO+TAXA":"L-012N+030","b:mais o":"2+015?-017I-015M+042","d:PARA+XROT":"I+097L-057M+047N-020","b:timer na":"I-015M+043","b:mais a":"I+044L-013M-014","b:comec o":"L+014","b:faz a":"I-029L+083N-020","b:quero o":"L+046","b:steam $":"5+013H+026","b:fica atent":"8+019","b:quand baixa":"8+019","b:atent e":"8+019","p:atent":"8+019","b:essa gelad":":+013","b:em conta":":+013","p:gelad":":+013","b:mais em":":+013","b:conta $":":+013","b:gelad ficar":":+013","p:disso":":+014","p:mil":"?+018","d:ESSE+VEIO":"3+016","d:PC+PRECO":"?+028","d:PRECO+VEIO":"3+017","b:# mil":"?+013","p:norma":"?+021S-018","b:spoti me":"5+017","b:quand abrir":"5+017","b:for fecha":"5+025?-012","b:o uso":";+014","b:no disco":"7+022?+017J-014","b:falta espac":"7+022","b:espac no":"7+022?-025P+026","b:quand falta":"7+022","b:chega de":"3+017","d:PARA+VEIO":"3+017","b:^ chega":"3+017","b:de aviso":"3+017","p:vai":"L+033","d:FUNCIONA+PC":"O+017","b:diagn do":"O+012","b:a placa":"S+018","b:meu proce":"S+028","b:tempe ta":"S+019","b:que tempe":"S+019","b:tem espac":"?-029P+038","b:qual o":"?+026P+017","d:LIVRE+MOSTRA":"?+021P+032","b:o espac":"?-013P+034","b:livre do":"P+017","d:DISCO+MOSTRA":"?+013P+025","b:^ to":"Q+014","b:mais no":"?-014R+026","b:pesa mais":"?-014R+026","b:qual aplic":"?-014R+026","p:pesa":"R+025","p:aplic":"?-012R+025","b:aplic pesa":"?-014R+026","b:music que":"@+023G-012","b:baixe pro":"@+047G-024","d:ABRIR+LINK":"B+020","d:ABRIR+ESSE":"B+020","b:pagin no":"B+014","b:um scree":"@-014D+023","b:scree pro":"@-014D+023","p:scree":"@-014D+023","b:testa por":"=+016?-012","b:se testa":"=+016?-012","b:por compl":"=+016?-012","b:achou algum":"=-027>+035","b:up achou":"=-027>+035","p:achou":"=-027>+035","b:encon $":">+027?-018","p:encon":">+027?-018","b:up encon":">+027?-018","b:muito ou":"?-016V+029","p:pouco":"V+029","p:ou":"=-014?+062V+027","b:pouco $":"?-014V+029","b:acert muito":"?-016V+029","b:ta acert":"?-016V+029","b:ou pouco":"?-016V+029","p:minim":"?+022","b:lofi $":"?-014J+017","p:econo":"J+012","b:fecha a":"H+027","b:modo econo":"J+012","p:redac":"@+015","b:bota no":"H+027","b:mais do":"?-014I-020M+048","b:do volum":"?-014I-020M+048","b:xroti nao":"?+025I-026M+043","b:volum $":"I-020M+047","d:PRECO+XROT":"?-018M+028","b:em xroti":"L+026","b:jogo $":"?+017","b:arqui baixa":"8+013","b:caro me":":+018","p:caro":":+017","b:ta caro":":+017","d:BARATO+MOSTRA":":+018","b:esse item":":+018?-012","b:item tiver":":+018?-012","b:desco me":":+018?-012","b:tiver desco":":+018?-012","p:item":":+018","b:iphon cair":"<+012","d:CELULAR+PRECO":"<+026","b:preco do":":-017<+040","d:QUANDO+TIRA":"9+020","b:se eu":"9+029?+017","d:AVISA+TIRA":"0+0431+0249+020?-043","p:sem":"9+019?+047","d:REDE+TIRA":"9+021","b:sem inter":"9+021","b:eu ficar":"9+021","b:ficar sem":"9+021","b:o minec":"5+016","b:minec fecha":"5+016","b:fecha me":"5+046?-022","b:com menos":"7+036?-013","b:gigas $":"7+021","b:# gigas":"7+049?-015","b:de quand":"1+0258-023","d:FIM+PARA":"1+0258-023","d:PARA+QUANDO":"1+0248-024?+045","d:ABRIR+TIRA":"0+049?-022","b:aviso do":"0+0431+024?-030","b:do disco":"0+049?-020","b:errad com":"O+014","b:algo errad":"O+014","b:da gpu":"?-016S+020","b:tenho livre":"?-018P+022","b:ainda tenho":"?-016P+024","b:gigas eu":"?-016P+024","b:eu ainda":"?-016P+024","b:disco ta":"P+021","b:meu disco":"P+021","b:ta quase":"?-026P+036Q+019","b:memor usada":"?-014Q+021","p:usada":"?-014Q+021","b:usada $":"?-014Q+021","p:contr":"?+020","b:joga essa":"@+014","b:baixa pro":"@-015G+037","b:tem do":"?-025E+038","p:costu":"V+026","b:errar muito":"?-014V+026","b:voce costu":"?-014V+026","p:errar":"V+026","b:costu errar":"?-014V+026","b:ver onde":"U+015","d:TIRA+VOCE":"T+013","d:TIRA+TUDO":"T+013","b:tudo dos":"T+013","b:apaga tudo":"T+013","b:pra #":"J+013","b:spoti $":"?+028","b:cafe $":"K+022","b:pra cafe":"?-013K+022","b:pausa pra":"?-013K+022","b:chama pausa":"?-013K+022","b:rotin estud":"?-021N+029","b:da rotin":"?-021N+029","b:a seque":"?-021N+029","p:seque":"?-020N+029","b:seque da":"?-021N+029","d:PASSO+ROTINA":"?-020N+029","b:estud $":"N+028","b:me lembr":"?+020","p:lembr":"?+039","b:xroti tambe":"H+022","p:corta":"M+022","b:^ corta":"M+022","b:corta o":"M+022","b:esque a":"I+065L-029","b:pra rodar":"L+013","b:rodar $":"L+013","p:rodar":"L+012","b:jogo baixa":"8+023?-014","b:fala assim":"8+024?-020","b:do ps5":"<+014","b:ps5 cair":"<+014","p:alert":"?+028E-012","b:quand algue":"5+014","p:algue":"5+014","b:algue abrir":"5+014","p:so":"?+048F+019","b:tiver so":"7+012","b:so #":"7+012","b:hd tiver":"7+012","b:de downl":"1+027","b:os aviso":"1+012","p:todos":"1+012","b:todos os":"1+012","b:cance todos":"1+012","b:mais me":"2+019","d:PRECO+REDE":"2+019","b:avisa da":"2+019","p:condi":"?+015S-017","p:resum":"@+016","b:mostr a":"?+019","b:d $":"P+016","b:livre no":"P+016","p:d":"P+016","b:no d":"P+016","b:gigas tem":"P+016","b:tem livre":"P+016","d:FIM+MEMORIA":"?-027Q+043","b:ta acaba":"?-029Q+044","b:minha ram":"?-029Q+044","b:memor o":"Q+019","b:muito proce":"R+014","b:usand muito":"R+014","b:manda isso":"@+037B-021","b:aqui no":"@+028B-013","b:manda minha":"@+015","b:redac pro":"@+015","b:minha redac":"@+015","b:manda no":"D+012","b:arqui $":"@-017G+026","p:15h":"F+030","b:15h $":"F+030","b:texto reuni":"F+030","b:as 15h":"F+030","b:reuni as":"F+030","p:avali":"=+044?-034","b:avali de":"=+044?-037","b:uma avali":"=+044?-037","b:rode um":"=+015","b:^ rode":"=+015","p:rode":"=+015","p:voz":"=+013","b:o micro":"=+015","b:verif o":"=+015","b:mais seu":"=+015","b:e tudo":"=+015","b:tudo mais":"=+015","p:micro":"?+019","b:a voz":"=+015","b:micro a":"=+015","b:voz e":"=+015","b:seu que":"=+015","b:que parou":"=+015","b:de funci":"=+018","b:algum recur":"=+015","p:parou":"=+015","b:recur seu":"=+015","p:recur":"=+015","b:parou de":"=+015","b:parte falha":">+014","b:falha no":">+014","p:falha":">+014","b:quais parte":">+014","b:estat dos":"T-016V+023","b:da as":"T-016V+023","p:estat":"T-016V+023","b:as estat":"T-016V+023","b:foi que":"U+013","b:errad ontem":"U+013","b:que foi":"U+012","b:mostr suas":"U+013","b:falha dessa":"U+013","b:suas falha":"U+013","b:dessa seman":"U+013","b:reset a":"T+058V-051","b:^ reset":"T+058V-051","p:reset":"T+058V-051","d:BAIXAR+CRIA":"J+017","p:limpe":"J+017","b:de limpe":"J+017","b:lixei organ":"J+017","b:limpe esvaz":"J+017","b:quero te":"J+017","b:acont quand":"L-014N+020","p:ativo":"L-014N+020","b:ativo o":"L-014N+020","p:acont":"L-014N+020","b:que acont":"L-014N+020","b:eu ativo":"L-014N+020","p:feche":"H+017","b:feche o":"H+017","b:tambe feche":"H+017","b:^ arran":"I-013M+028","b:arran o":"I-013M+028","p:arran":"I-013M+028","p:elimi":"I+026","b:^ elimi":"I+026","b:elimi a":"I+026","p:dispa":"L+012","b:^ dispa":"L+012","b:dispa a":"L+012","b:a #":"?+020","b:^ esse":"?+014O-013S+016","b:iphon #":"<+014","b:disco for":"5+018","b:se abrir":"5+025?-013","d:MEMORIA+VEIO":";+020","b:disco enche":"7+023","b:monit aquel":"3+031?-022","b:aquel preco":"3+031?-022","b:de monit":"3+031?-022","b:graus $":"?+024","p:ferve":"S+016","b:ferve $":"S+016","b:ta ferve":"S+016","p:dispo":"Q+019","b:quant eu":"Q+019","b:dispo $":"Q+019","b:ram dispo":"Q+019","b:tenho de":"Q+019","b:exerc no":"@+033","b:quero a":"@+033","p:exerc":"@+033","b:de exerc":"@+033","b:lista de":"@+033","p:bolet":"@+025","b:o bolet":"@+025","b:bolet que":"@+025","b:copia manda":"A+020","b:link no":"B+017","b:aqui $":"B+014","b:pagin aqui":"B+014","b:celul essa":"B+014","b:abre no":"B+014","b:ja mande":"C+035","b:eu ja":"C+035","b:arqui novo":"?-017E+031","b:tem arqui":"?-017E+031","b:novo do":"?-017E+031","b:muito essa":"V+021","b:errou muito":"V+021","b:do mes":"V+026","b:a taxa":"V+015","b:erro do":"V+026","d:ERRO+QUANDO":"?+041","b:limpa a":"T+063U-054","b:hora $":"?+015","b:to saind":"?-013J+015","p:saind":"?-013J+015","b:falar to":"?-013J+015","b:music e":"?-013J+015","b:saind pausa":"?-013J+015","b:banho $":"?-018J-013K+037","p:conte":"N+015","b:o conte":"N+015","b:conte da":"N+015","b:mostr como":"N+021","b:que ele":"?+024J-012N+015","b:mim o":"N+016","b:le pra":"N+016","b:ele faz":"N+016","b:xroti o":"N+016","b:inser tocar":"H+025","p:inser":"H+025","b:lofi na":"H+025","b:^ inser":"H+025","b:do timer":"M+018","b:tira a":"M+018","b:parte do":"M+018","b:a parte":"M+018","p:ela":"?+014I+029M-020","d:PARA+TIRA":"I+029M-020","d:PRECO+TIRA":"I+029M-019","b:mais da":"I+029M-020","b:apaga ela":"I+029M-019","b:ela $":"I+029M-019","b:xroti apaga":"I+029M-019","b:delet o":"I+045L-015M-015","b:coloc em":"L+019","b:vai pro":"L+034","b:^ vai":"L+033","p:tenis":"8-022:+025?+013","b:tenis baixa":"8-022:+025","b:esse tenis":"8-022:+025","b:a rtx":"<+024","b:# ficar":"<+024","p:ao":"?+017","b:eu perde":"9+014","b:conex $":"9+014","b:perde a":"9+014","p:perde":"9+014","b:valor abrir":"5+014","b:spoti fecha":"5+014","b:gigas me":"7+028","b:c estiv":"7+028","b:o c":"7+028","b:estiv com":"7+028","d:BAIXAR+TIRA":"1+028","b:aviso desse":"3+020","b:desse preco":"3+020","b:ta bom":"O+027","b:bom ainda":"O+027","b:ainda $":"O+027","b:demai $":"S+017","b:quent demai":"S+017","d:ESSE+QUENTE":"S+017","b:esse pc":"S+017","p:demai":"S+017","b:dos disco":"P+017","b:livre dos":"P+017","b:quase no":"P+015","b:quase cheia":"Q+021","b:mais $":"R+015","b:pesan mais":"R+015","p:pesan":"R+015","b:ta pesan":"R+015","b:isso pro":"@+017","b:o resum":"@+016","b:biolo pro":"@+016","b:resum de":"@+016","p:biolo":"@+016","b:de biolo":"@+016","b:area de":"A+017","b:de trans":"A+017","b:da area":"A+017","p:area":"A+017","b:trans pro":"A+017","b:texto da":"A+017","b:uma coisa":"A+014","b:joga pro":"A+014","b:copie uma":"A+014","b:aqui joga":"A+014","b:coisa aqui":"A+014","b:acabo de":"G+025","b:que acabo":"G+026","b:nao so":"F+021","d:MANDAR+PARA":"F+020","d:CELULAR+PARA":"F+019","p:senha":"F+021","b:senha nao":"F+021","b:leite e":"F+021","b:pao $":"F+020","b:so leite":"F+021","b:e pao":"F+021","b:texto senha":"F+021","b:quais coisa":"C+014","b:coisa eu":"C+014","b:celul hoje":"?-016E+020","b:foto que":"E+013","b:a foto":"E+013","b:dia $":"?+013","p:amanh":"?+027","b:lembr de":"?+017","b:amanh as":"?+013","b:^ abra":"?+038","b:abra o":"?+017","p:abra":"?+038","b:do spoti":"?+020","b:^ desli":"?+031O-018","d:MOSTRA+PRINT":"?+042","b:minha tela":"?+015","b:que e":">-028?+046","b:^ resum":"?+015","b:ingle $":"?+024","p:ingle":"?+024","b:googl $":"?+022","b:^ pesqu":"?+027","p:googl":"?+036","p:brasi":"?+013","p:tempo":"?+034","p:sabe":"?+018","p:sobre":"?+038","b:mim $":"?+013","p:pergu":"?+029","b:eu abrir":"?+023J-017","b:code modo":"?+025J-018","b:foco $":"?+024J-018","p:dolar":"?+027","b:o dolar":"?+021","b:for chove":"?+014","b:chove $":"?+014","p:chove":"?+016","b:se for":"?+023","b:rotin $":"?+018","b:minha rotin":"?+024","p:dizen":"?+012","p:mensa":"?+033","p:ana":"?+023","p:respo":"?+039","p:conve":"?+025","b:de um":"?+031S-018","b:do sol":"?+013","b:sol $":"?+013","p:sol":"?+013","b:como funci":"?+013","b:a respo":"?+014","p:intei":"?+012","p:outra":"?+023","p:ia":"?+035","b:a ia":"?+025","b:^ coloq":"?+013","p:antes":"?+020","p:ocupa":"?+024","b:espac $":"?+028","b:ocupa espac":"?+022","b:tempo $":"?+016","p:windo":"?+024","b:as #":"?+015","p:mesma":"?+017","b:para a":"?+018","b:para o":"?+019","b:e #":"?+013","p:falei":"?+019","b:youtu $":"?+023","b:segun $":"?+012","b:# #":"?+018","p:proxi":"?+013","p:abas":"?+022","b:pagin $":"?+014","p:procu":"?+014","b:^ insta":"?+014","d:ABRIR+PARA":"?+019","b:noite desli":"?+016","b:falar boa":"?+016","p:boa":"?+060K-013","b:boa noite":"?+018","d:LINK+PARA":"?+015","b:do youtu":"?+012","b:aba $":"?+014","p:entre":"?+024","p:cliqu":"?+014","p:confi":"?+019","p:botao":"?+016","p:alto":"?+014","p:janel":"?+060","p:ate":"?+014","d:MANDAR+TAXA":"?+013","b:isso $":"?+016","d:PARA+TESTE":"?+013","b:preci de":"?+034","b:a segun":"?+017","b:as abas":"?+014","b:a pagin":"?+017","p:prime":"?+026","p:clica":"?+019","p:play":"?+013","p:som":"?+020","d:PARA+RODA":"?+014","p:acha":"?+025","b:^ so":"?+017","b:copia da":"?+013","b:uma copia":"?+013","p:jarvi":"?+025","b:o chama":"?+023","b:micro voce":"?+014","b:quais micro":"?+014","b:tem $":"?+014","b:^ fecha":"?+023","b:o $":"?+013","b:tem um":"?+012","b:que esta":"?+015","p:pai":"?+014","b:pai $":"?+014","b:meu pai":"?+014","p:gamer":"?+014","p:terra":"?+019","b:na steam":"?+012","d:BAIXAR+TAXA":"?+027","b:^ bloqu":"?+048O-013","b:o celul":"?+044","b:^ liber":"?+014","p:liber":"?+017","p:petro":"3-018?+048","b:o bitco":"?+037","p:bitco":"?+040","b:bitco cair":"?+025","b:cair #":"?+025","p:vale":"?+015","p:flame":"?+017","b:da petro":"3-018?+041","b:petro $":"3-018?+043","b:dolar $":"?+016","d:QUANDO+ULTIMO":"?+013","p:devol":"?+021","p:none":"?+023","p:vem":"?+014","p:model":"?+015","p:pedac":"?+015","p:troca":"?+029","p:jeito":"?+013","b:^ os":"?+021","b:de uma":"?+021","b:^ uma":"?+014","p:propr":"?+018","p:ha":"?+015","p:palav":"?+022","p:numer":"?+013","b:^ depoi":"?+016","b:depoi de":"?+018","p:pelo":"?+039","p:ponto":"?+012","p:lugar":"?+013","b:a janel":"?+022","b:o nome":"?+016","p:tirar":"?+013","p:outro":"?+013","p:esper":"?+018","b:das rotin":"?+031E-012","d:CELULAR+ROTINA":"?+038E-013","b:rotin dos":"?+031E-012","b:relog das":"?+031E-012","b:alert do":"?+031E-012","b:^ relog":"?+031E-012","p:relog":"?+031E-012","b:dos alert":"?+031E-012","b:e $":"?+013","b:^ #":"?+019","p:marin":"?+017","b:escre voce":"?+012","b:ia escre":"?+012","b:confi $":"?+013","b:e confi":"?+013","b:voce confe":"?+012","b:confe e":"?+012","p:abriu":"?+012","b:minha mae":"?+012","p:mae":"?+012","p:chave":"?+017","p:linha":"?+021","d:AVISA+ERRO":"?+047","p:diari":"?+014","b:no compu":"?+014","d:PARA+PC":"?+024","p:if":"?+014","p:dele":"?+026","b:dele $":"?+013","p:fazer":"=-027?+045","d:PC+TIRA":"?+014","p:pediu":"=-016?+029","b:o som":"?+015","b:troca $":"?+022","p:virus":"=-022?+027","b:quand foi":"?+017","b:pra ana":"?+021","p:x":"?+029","b:disco coloc":"?+015J-014","b:ram $":"?+019Q-013","b:a melho":"?+013","p:melho":"?+030","b:ver o":"?+015","d:PC+PRINT":"?+036O-014","b:o contr":"?+013","p:daqui":"?+013","b:^ coole":"?+012","p:coole":"?+012","b:quant custa":"?+020Q-013","d:PRECO+TAXA":"?+034Q-020","b:de mais":"?+029","d:MEMORIA+PRECO":"?+054Q-030","b:pc preci":"?+029","p:acho":"?+021","b:^ ver":"?+020","b:x $":"?+015","p:baixo":"?+012","b:e um":">-028?+037","b:pediu um":"=-015?+025","p:velho":"?+038","b:^ tudo":"=-023?+032","b:e velho":"?+015","b:o tempo":"?+014","b:^ por":"?+024","b:pelo iphon":"?+014","b:compu pelo":"?+014","d:CELULAR+PC":"?+032","b:terra e":"?+014","b:celul ta":"?+027","b:trans minha":"?+014","b:tela do":"?+023","b:^ muta":"?+016O-012","b:muta o":"?+016O-012","p:muta":"?+016O-012","b:quant ta":"?+029","b:daqui a":"?+013","b:falta pro":"?+024","b:reini o":"?+016O-012","p:reini":"?+016O-012","b:^ reini":"?+016O-012","b:ta ocupa":"?+021","b:video passa":"?+029S-014","d:AVISA+QUENTE":"?+029S-014","b:# graus":"?+030S-014","d:MANDAR+QUENTE":"?+029S-014","d:QUANDO+QUENTE":"?+029S-014","b:rotin do":"?+015","b:tem virus":"=-022?+026","b:virus $":"=-022?+026","b:por que":"?+022","b:quero compr":"?+013","b:compr um":"?+017","p:medic":"=-043>-014?+064","b:compu esque":"?+013","b:custa uma":"?+016Q-013","b:uma memor":"?+016Q-013","b:uma xroti":"?+048L-022","b:como criar":"?+048L-022","p:eleit":"?+015","b:eleit $":"?+015","b:pesqu eleit":"?+015","b:uma pesqu":"?+015","b:erro de":"?+015","b:pc no":"?+018","b:melho celul":"?+015","b:o melho":"?+015","b:um celul":"?+013","b:celul quebr":"?+014","b:testa meu":"?+020","p:fui":"=-022?+028","b:^ fui":"=-022?+028","b:fui no":"=-022?+028","b:fazer um":"=-022?+028","b:no medic":"=-022?+028","b:medic fazer":"=-022?+028","b:ta puxad":"?+015","b:puxad $":"?+015","b:rotin ta":"?+015","p:puxad":"?+015","b:voce acha":"?+014","b:acho que":"?+020","b:ta velho":"?+020","b:que vou":"?+020","b:vou troca":"?+020","b:velho acho":"?+020","b:nao ta":"?+039","d:FUNCIONA+XROT":"?+039","d:FUNCIONA+PARA":"?+039","b:como eu":"?+016","b:eu monto":"?+016","p:monto":"?+016","b:monto uma":"?+016","b:boa rotin":"?+016","b:uma boa":"?+016","b:de trein":"?+016","b:errou feio":"?+037V-024","p:feio":"?+037V-024","b:feio ontem":"?+037V-024","b:um proce":"?+024S-020","b:tempe norma":"?+020S-018","b:norma de":"?+020S-018","b:estiv errad":"?+031","b:eu estiv":"?+031","b:segun guerr":"?+016","p:guerr":"?+016","b:foi a":"?+016","b:guerr $":"?+016","b:uma curio":"?+016","b:curio sobre":"?+016","b:fala uma":"?+016","b:sobre memor":"?+016","p:curio":"?+016","d:MEMORIA+VOCE":"?+018","b:tem boa":"?+018","b:boa memor":"?+018","b:ar condi":"?+021S-016","b:condi ta":"?+021S-016","d:QUENTE+SAUDE":"?+021S-016","p:ar":"?+021S-016","b:o ar":"?+021S-016","b:quent hoje":"?+027S-018","b:tem entre":"?+013","d:DISCO+RODA":"?+013","p:lua":"?+013","b:espac tem":"?+013","b:lua $":"?+013","b:a lua":"?+013","b:entre a":"?+013","b:a terra":"?+013","d:RODA+TAXA":"?+013","b:o medic":"=-015?+024","b:medic pediu":"=-015?+024","b:teste de":"=-029?+037","b:matem comig":"=-017?+020","b:logic $":"?+017","b:de logic":"?+017","p:logic":"?+017","b:me faz":"?+017","b:mais facil":"?+013","b:modo mais":"?+013","b:de apren":"?+013","b:apren ingle":"?+013","p:facil":"?+013","b:facil de":"?+013"}').items()}}
 
+#@@ rotinas/avise_quando.py
 # ---------- 5. "me avise quando": ele fica de olho e avisa no PC e no celular ----------
 _VIGIA_MEM = {}  # o que cada aviso viu da última vez; o que precisa durar fica na própria regra
 _OLHAR = {"trava": threading.Lock()}
@@ -34850,7 +35600,7 @@ def rotear_quando(texto):
         return avisar_quando, ("criar", {"que": "download", **({"todos": True} if n.endswith("tudo") else {})})
     m = re.search(r"\b(?:quando|assim que|se|caso|na hora que|logo que) (?:eu )?(?:(?:o|a|os|as|meu|minha) )?(?:(?:programa|aplicativo|app|jogo) (?=\w+ (?:abr|fech|encerr|inici)))?(?P<x>[\w .+]{2,28}?) (?:(?:se|for|estiver|tiver) )?(?P<e>abr\w*|abert[oa]|inici\w*|fech\w*|encerr\w*)\b(?P<r>.*)$", n)
     m = m or re.search(r"\b(?:quando|assim que|se) (?:eu )?(?P<e>abr\w*|fech\w*|encerr\w*|inici\w*) (?:o|a) (?P<x>[\w .+]{2,28}?)(?P<r>(?: (?:me )?(?:avis\w*|fal[ae]|chama|diz)\b.*)?)$", n) if not re.search(r"\b(?:quando|assim que|se) eu\b", n) else m
-    if m and not re.search(r"\b(?:loja|mercado|bolsa|banco|shopping|padaria|escola|portao|porta|sinal|farol|aba|site|inscric\w*|vagas?|vendas?|vestibular|sisu|concurso|alguem|voce|eu)\b", m["x"]) and not re.sub(r"\b(?:me|avis\w*|fal[ae]|diz|chama|ai|por|favor|da|um|toque|voce|pode|no|celular|pc)\b", "", m["r"]).strip() and len(m["x"].split()) < 4:
+    if m and not re.search(r"\b(?:loja|mercado|bolsa|banco|shopping|padaria|escola|portao|porta|sinal|farol|aba|site|inscric\w*|vagas?|vendas?|vestibular|sisu|fuvest|alguem|voce|eu)\b", m["x"]) and not re.sub(r"\b(?:me|avis\w*|fal[ae]|diz|chama|ai|por|favor|da|um|toque|voce|pode|no|celular|pc)\b", "", m["r"]).strip() and len(m["x"].split()) < 4:
         x = next((v_ for k_, (v_, _) in APPS.items() if k_ == escolher(m["x"], APPS)), m["x"].strip()) if APPS else m["x"].strip()
         return avisar_quando, ("criar", {"que": "app", "app": x, "evento": "abrir" if re.match(r"abr|abert|inici", m["e"]) else "fechar"})
     return None
@@ -34869,6 +35619,7 @@ def _nome_falado_bonito(x):
     certo = next((j_["nome"] for j_ in _instalados() if _nome_limpo(x) in _nome_limpo(j_["nome"])), "") if len(x) > 2 else ""
     return certo or " ".join(p if len(p) < 3 and not p.isdigit() else p.capitalize() for p in x.split())
 
+#@@ celular/troca_de_arquivos.py
 # ---------- 7. troca com o celular: arquivo, link e texto, nos dois sentidos ----------
 # Vale tudo o que já protege a página: rede certa, aparelho permitido no PC, trava e diário. Do PC só sai o que ele mandou, um item por vez.
 TROCA = {"itens": [], "n": 0, "avisos": [], "a": 0}
@@ -35235,6 +35986,7 @@ def rotear_troca_celular(texto):
     k = simples(cru).find(x)
     return passar_celular, ("arquivo", cru[k:k + len(x)] if k >= 0 and len(simples(cru)) == len(cru) else x)
 
+#@@ entender/novidades.py
 # ---------- as novidades entram na conversa ----------
 _CHAMA_ATENCAO = r"\b(?:avis\w*|grit[ae]\w*|berr[ae]\w*|cham[ae]\w*|alert\w*|notific\w*|apit[ae]\w*|sinaliz\w*|toc[ae] (?:um |o )?(?:sino|alarme)|acord[ae]\w*|me (?:fal|diz|dig|cont|d[ae])\w*|quero saber|fic\w* (?:de olho|atent\w+))\b"
 _QUENTE = r"(?:quent\w+|fogo|fervend\w+|ferv\w+|fritand\w+|torrand\w+|queimand\w+|derretend\w+|esquent\w+|superaquec\w+|aquecid\w+|temperaturas?|graus|calor|assand\w+|pelando|friozinho|fri[oa])"
@@ -35245,7 +35997,7 @@ def melhorias_fracas(texto):
     if _MARCADO.search(n):
         return None
     k = len(n.split())
-    if not 3 <= k <= 15 or re.search(r"\b(?:ontem (?:eu|o|a)|minha mae|meu pai|namorad\w+|amig[oa]s?|professor\w*|medic\w+|prova|concurso|roblox|script|historia|filme|piada|receita|imagin\w+|sonh\w+|por ?que|porque|explic\w+|significa|serve|mensage\w*|whats\w*|lembr\w+|fui|comprei|comprar|troc(?:ar|ei|o)|vend\w+|acho que|odeio|adoro|gosto|melhor|recomend\w+)\b", n):
+    if not 3 <= k <= 15 or re.search(r"\b(?:ontem (?:eu|o|a)|minha mae|meu pai|namorad\w+|amig[oa]s?|professor\w*|medic\w+|prova|fuvest|roblox|script|historia|filme|piada|receita|imagin\w+|sonh\w+|por ?que|porque|explic\w+|significa|serve|mensage\w*|whats\w*|lembr\w+|fui|comprei|comprar|troc(?:ar|ei|o)|vend\w+|acho que|odeio|adoro|gosto|melhor|recomend\w+)\b", n):
         return None
     if re.match(r"(?:o que (?:e|eh|sao)|como (?:funciona|se|faz|faco|eu|limp\w+|liber\w+)|quem (?:e|foi|inventou)|qual (?:a |e a |o |e o )?(?:diferenca|funcao|ideal|normal|maxim\w))\b", n) or _COM_CERTEZA_CONVERSA.search(n):
         return None
@@ -35316,6 +36068,1221 @@ AJUDA.append(["Rotinas ensinadas", ["crie a rotina estudo: abra o YouTube, volum
 AJUDA.append(["Avise quando", ["me avise quando o download terminar", "me avise quando esse preço baixar", "me avise quando a internet voltar", "me avise quando o Discord abrir", "me avise se a memória passar de 90%"]])
 AJUDA.append(["Mandar para o celular", ["mande esse arquivo para o celular", "mande o que eu copiei para o celular", "mande esse link para o celular", "tire um print e mande para o celular", "abra o que chegou do celular"]])
 
+#@@ entender/dentro_de.py
+# ---------- "do", "da", "no", "na": a coisa que fica DENTRO de outra ----------
+# "o YouTube do Google", "as configurações do Discord", "a biblioteca da Steam": a primeira é o que ele quer, a segunda é onde ela fica.
+# O dono pode ser o navegador, o Windows, um programa ou um site. Sem ter certeza, devolve None e vale o que já existia.
+_LIGA_DENTRO = (r"(?:(?:que (?:fica|ficam|ta|tao|esta|estao|tem|existe|mora|aparece|aparecem|vem|e|sao|faz parte|abre|roda|funciona|eu uso|eu tenho|eu abro)(?: aberto| aberta| ai| la| aqui| bem)? )?(?:la |ai |aqui |bem |direto |direto la )?"
+                r"(?:(?:(?:de |por |la |ca )?dentro|por meio|atraves|a partir|por dentro|na parte|la) )?(?:d[oae]s?|n[oa]s?|n?um|em|pel[oa]s?|lado de dentro d[oa])"
+                r"|(?:usando|utilizando|com|via|por|atraves de|dentro de|abrindo) (?:o |a )?)")
+_ABRE_DENTRO = (r"(?:abr\w*|entr(?:a|e|ar|o)|acess\w*|v[ae]i?|vamos|bora|ir|mostr\w*|exib\w*|coloc\w*|coloqu\w*|bot(?:a|e|ar)|poe|ponh\w*|por|carreg\w*|carregu\w*|traz\w*|trag\w*|pux\w*|cham(?:a|e|ar)|jog(?:a|ue|ar)|naveg\w*|visit\w*|inici\w*|lev(?:a|e|ar)|pul(?:a|e|ar)|cheg(?:a|ar|ue)|pass(?:a|e|ar)|mud(?:a|e|ar)|troc(?:a|ar)|troque|volt(?:a|e|ar)|corre|vir(?:a|e|ar)|clic(?:a|ar)|clique|apert(?:a|e|ar)|seleciona\w*|selecione|ver|veja|olha|quero|queria|preciso|execut\w*|rod(?:a|e|ar)|lig(?:a|ue|ar)|ach(?:a|e|ar)|encontr\w*|cade|deixa|faz|liste?|listar|lista|explor(?:a|e|ar)|consult(?:a|e|ar)|confer(?:e|ir)|checa|checar|cheque|dig(?:a|o)|mete|taca|arruma|manda|mande)")
+_ENTRE_DENTRO = r"(?:(?:ver|abrir|ir|usar|entrar|acessar|abre|abra|ai|la|aqui|ja|so|logo|pra mim|para mim|pra gente|me|mim|eu|ate|direto|em|n?ess[ae]|n?[oa]s?|pr[oa]s?|para [oa]s?|pra|para|ao|aos|d[oae]|meus?|minhas?|tod[oa]s [oa]s|uma?|uns|umas|que voce|que|abrisse|abra|fosse|va|entrasse|lugar|onde (?:fica|ficam|tem|ta|estao|esta)) )*"
+_FIM_DENTRO = r"(?: (?:por favor|por gentileza|pra mim|para mim|pra gente|ai|la|aqui|agora|logo|rapidinho|rapido|jarvis|senhor|ta|ne|viu|tambem|de novo|novamente|mesmo|pf|pfv|beleza|ok|pode ser|na (?:minha )?tela|na (?:minha )?frente|pra eu ver|para eu ver))+$"
+_ROTULO = r"(?:(?:(?:a |o |as |os )?(?:aba|abinha|parte|partezinha|sessao|secao|tela|pagina|area|guia|menu|janela|botao|opcao|cantinho|lugar|setor|campo|painel|icone|link) (?:inicial )?(?:d[oae]s?|com|chamad[oa]|escrit[oa]) )|(?:a |o |as |os |meus? |minhas? |tod[oa]s |uma? |tal d[oa] |famos[oa] |essas? |esses? ))*"
+
+def _sem_ponta(n):
+    return re.sub(_FIM_DENTRO, "", n.strip())
+
+# quem pode ser o dono
+_E_NAVEGADOR = r"(?:(?:meu |minha )?(?:navegador|browser|chrome|google chrome|crome|internet|web|edge)(?: (?:do|da) (?:google|internet|pc|computador|web))?)"
+_E_GOOGLE = r"(?:google|gugol|gogle|goole|googlo|gugou)"
+_E_WINDOWS = r"(?:(?:meu |minha )?(?:windows|uindows|windous|pc|computador|maquina|notebook|note|desktop)|sistema)"
+
+_DO_GOOGLE = {  # produtos do Google que ele chama pelo nome comum
+    "fotos": "google fotos", "foto": "google fotos", "tradutor": "google tradutor", "traducao": "google tradutor", "translate": "google tradutor", "mapa": "google maps", "mapas": "google maps", "maps": "google maps",
+    "drive": "google drive", "docs": "google docs", "documentos": "google docs", "documento": "google docs", "sala de aula": "google sala de aula", "classroom": "google sala de aula", "email": "gmail", "e-mail": "gmail", "emails": "gmail", "correio": "gmail",
+    "agenda": "google agenda", "calendario": "google agenda", "planilhas": "google planilhas", "planilha": "google planilhas", "sheets": "google planilhas", "apresentacoes": "google apresentacoes", "slides": "google apresentacoes", "formularios": "google formularios", "forms": "google formularios",
+    "noticias": "google noticias", "imagens": "google imagens", "shopping": "google shopping", "keep": "google keep", "notas": "google keep", "contatos": "google contatos", "meet": "google meet", "reunioes": "google meet", "conta": "conta do google", "minha conta": "conta do google", "play store": "play store", "loja": "play store", "loja de aplicativos": "play store", "earth": "google earth", "terra": "google earth", "youtube studio": "youtube studio", "youtube music": "youtube music", "gemini": "gemini", "chat": "google chat", "tarefas": "google tarefas"}
+SITES.update({"google agenda": "https://calendar.google.com", "google planilhas": "https://docs.google.com/spreadsheets", "google apresentacoes": "https://docs.google.com/presentation", "google formularios": "https://docs.google.com/forms", "google keep": "https://keep.google.com",
+              "google contatos": "https://contacts.google.com", "google meet": "https://meet.google.com", "conta do google": "https://myaccount.google.com", "google earth": "https://earth.google.com/web", "google imagens": "https://www.google.com/imghp", "google noticias": "https://news.google.com", "google shopping": "https://shopping.google.com", "play store": "https://play.google.com/store", "youtube studio": "https://studio.youtube.com", "youtube music": "https://music.youtube.com", "google chat": "https://chat.google.com", "google tarefas": "https://tasks.google.com"})
+_NA_WEB = {"spotify": "https://open.spotify.com", "discord": "https://discord.com/app", "telegram": "https://web.telegram.org", "steam": "https://store.steampowered.com", "epic games": "https://store.epicgames.com/pt-BR", "roblox": "https://www.roblox.com", "roblox player": "https://www.roblox.com", "roblox studio": "https://create.roblox.com",
+           "outlook": "https://outlook.live.com", "word": "https://word.cloud.microsoft", "excel": "https://excel.cloud.microsoft", "powerpoint": "https://powerpoint.cloud.microsoft", "notion": "https://www.notion.so", "teams": "https://teams.microsoft.com", "figma": "https://www.figma.com", "microsoft store": "https://apps.microsoft.com", "capcut": "https://www.capcut.com", "deezer": "https://www.deezer.com"}
+
+TELAS_AJUSTE.update({"personalizacao": "personalization", "aparencia": "personalization", "cores": "personalization-colors", "cor": "personalization-colors", "tema": "themes", "temas": "themes", "tela de bloqueio": "lockscreen", "bloqueio": "lockscreen", "barra de tarefas": "taskbar", "menu iniciar": "personalization-start",
+                     "data e hora": "dateandtime", "data": "dateandtime", "hora": "dateandtime", "relogio": "dateandtime", "idioma": "regionlanguage", "idiomas": "regionlanguage", "lingua": "regionlanguage", "vpn": "network-vpn", "proxy": "network-proxy", "contas": "yourinfo", "conta": "yourinfo", "privacidade": "privacy", "inicializacao": "startupapps", "programas que iniciam": "startupapps",
+                     "luz noturna": "nightlight", "impressoras": "printers", "impressora": "printers", "atualizacao do windows": "windowsupdate", "atualizacao": "windowsupdate", "update": "windowsupdate", "windows update": "windowsupdate", "volume": "sound", "volume dos programas": "apps-volume", "mixer de volume": "apps-volume", "mixer": "apps-volume", "sons": "sound", "brilho": "display", "resolucao": "display", "monitores": "display", "display": "display",
+                     "modo jogo": "gaming-gamemode", "jogos": "gaming-gamebar", "programas": "appsfeatures", "programas instalados": "appsfeatures", "aplicativos instalados": "appsfeatures", "apps": "appsfeatures", "desinstalar": "appsfeatures", "programas padrao": "defaultapps", "aplicativos padrao": "defaultapps", "fontes": "fonts", "camera do windows": "privacy-webcam", "dispositivos": "connecteddevices", "sobre": "about", "informacoes do sistema": "about", "espaco": "storagesense", "disco": "storagesense", "papeis de parede": "personalization-background", "area de transferencia": "clipboard", "notificacao": "notifications", "nao perturbe": "quiethours", "foco": "quiethours", "ethernet": "network-ethernet", "bateria": "batterysaver", "suspensao": "powersleep"})
+
+# o que existe dentro de cada um: (como ele chama, nome curto, endereço, como eu digo). "@" é um atalho de teclado do próprio programa; "" é clicar no que está escrito
+_CONFIG = r"(?:configurac\w+|configs?|ajustes?|opcoes|preferencias|settings?|definicoes)(?: gerais| geral)?"
+_BIBLIOTECA = r"(?:biblioteca|bibliotecas|library|lista de jogos|(?:os )?(?:jogos|games)(?: (?:que (?:eu )?(?:tenho|comprei)|comprados|instalados))?|colecao(?: de (?:jogos|games))?)"
+_LOJA_D = r"(?:loja|lojinha|store|shop)(?: (?:oficial|de jogos|online))?"
+_BAIXADOS = r"(?:downloads?|dawnloads?|jogos baixando|o que ta baixando|fila de downloads?)"
+_AMIGOS_D = r"(?:(?:lista|chat|aba|parte) d[eo]s? amigos|amigos|friends|amizades)"
+_CARRINHO = r"(?:carrinho|carrinho de compras?|cesta|sacola)"
+_PEDIDOS_D = r"(?:pedidos|compras|historico de (?:compras?|pedidos)|encomendas|entregas|minhas compras|meus pedidos)"
+_AVISOS_D = r"(?:notificac\w+|avisos|alertas|sininho)"
+_MENSAGENS_D = r"(?:direct|directs|dm|dms|mensagens?|mensagens? diretas?|inbox|conversas|bate papo|chat|privado|messenger)"
+_FAVORITOS_D = r"(?:favoritos|salvos|itens salvos|posts? salvos|lista de desejos|desejos|wishlist|lista de favoritos)"
+LUGAR_DENTRO = {
+    "steam": [(_BIBLIOTECA, "biblioteca", "steam://open/games", "a biblioteca"), (_LOJA_D, "loja", "steam://store", "a loja"), (_BAIXADOS, "downloads", "steam://open/downloads", "os downloads"), (_AMIGOS_D, "amigos", "steam://open/friends", "os amigos"),
+              (_CONFIG, "configuracoes", "steam://open/settings", "as configurações"), (r"(?:capturas?(?: de tela)?|prints?|screenshots?|fotos)", "capturas", "steam://open/screenshots", "as capturas"), (r"(?:novidades|noticias|news)", "novidades", "steam://open/news", "as novidades"),
+              (r"(?:big picture|modo tv|modo televisao|tela grande)", "big picture", "steam://open/bigpicture", "o Big Picture"), (r"(?:console)", "console", "steam://open/console", "o console"), (r"(?:servidores)", "servidores", "steam://open/servers", "os servidores"), (r"(?:ferramentas)", "ferramentas", "steam://open/tools", "as ferramentas"),
+              (_FAVORITOS_D, "desejos", "steam://openurl/https://store.steampowered.com/wishlist/", "a lista de desejos"), (_CARRINHO, "carrinho", "steam://openurl/https://store.steampowered.com/cart/", "o carrinho"), (r"(?:comunidade|forum)", "comunidade", "steam://openurl/https://steamcommunity.com/", "a comunidade"), (r"(?:oficina|workshop)", "oficina", "steam://openurl/https://steamcommunity.com/workshop/", "a oficina"), (r"(?:promoc\w+|ofertas|descontos)", "ofertas", "steam://openurl/https://store.steampowered.com/specials", "as ofertas")],
+    "epic games": [(_LOJA_D, "loja", "com.epicgames.launcher://store", "a loja"), (_BIBLIOTECA, "biblioteca", "", "Biblioteca"), (_BAIXADOS, "downloads", "", "Downloads"), (_AMIGOS_D, "amigos", "", "Amigos"), (_CONFIG, "configuracoes", "", "Configurações"), (_FAVORITOS_D, "desejos", "", "Lista de desejos"), (_CARRINHO, "carrinho", "", "Carrinho")],
+    "spotify": [(r"(?:(?:musicas?|faixas|cancoes) (?:curtidas?|que (?:eu )?(?:curti|gostei|salvei)|favoritas?|salvas)|curtidas?|curtidos|favorit[oa]s|(?:playlist|lista)(?: d[ea]s?)?(?: musicas)? (?:curtidas|favoritas))", "curtidas", "@liked", "as músicas curtidas"), (r"(?:biblioteca|sua biblioteca|(?:as )?(?:minhas )?playlists?|albuns)", "biblioteca", "spotify:collection", "a biblioteca"), (r"(?:inicio|home|tela inicial|pagina inicial|comeco)", "inicio", "spotify:home", "o início"),
+                (_CONFIG, "configuracoes", "@prefs", "as configurações"), (r"(?:busca|pesquisa|procura)", "busca", "spotify:search", "a busca"), (r"(?:podcasts?)", "podcasts", "", "Podcasts"), (r"(?:fila(?: de reproducao)?)", "fila", "", "Fila"), (r"(?:letra|letras)(?: da musica)?", "letra", "", "Letra")],
+    "discord": [(_CONFIG, "configuracoes", "@virgula", "as configurações"), (_AMIGOS_D, "amigos", "discord://-/channels/@me", "os amigos"), (_MENSAGENS_D, "mensagens", "discord://-/channels/@me", "as mensagens diretas"), (r"(?:nitro)", "nitro", "discord://-/store", "o Nitro"), (_LOJA_D, "loja", "discord://-/shop", "a loja"), (r"(?:caixa de entrada|" + _AVISOS_D[3:] , "notificacoes", "", "Caixa de entrada"), (r"(?:servidores|descobrir(?: servidores)?)", "servidores", "", "Descobrir")],
+    "visual studio code": [(_CONFIG, "configuracoes", "@virgula", "as configurações"), (r"(?:extensoes|extensions)", "extensoes", "", "Extensões"), (r"(?:terminal)", "terminal", "", "Terminal")],
+    "whatsapp": [(r"(?:(?:conversas? |mensagens )?arquivad[oa]s?)", "arquivadas", "", "Arquivadas"), (_CONFIG, "configuracoes", "", "Configurações"), (r"(?:status|atualizacoes|stories|recados)", "status", "", "Status"), (r"(?:ligacoes|chamadas)", "ligacoes", "", "Ligações"), (r"(?:comunidades?)", "comunidades", "", "Comunidades"), (r"(?:canais)", "canais", "", "Canais"), (r"(?:mensagens )?(?:favorit\w+|marcadas com estrela)", "favoritas", "", "Mensagens favoritas"), (r"(?:nova conversa|conversa nova)", "nova conversa", "", "Nova conversa"), (r"(?:perfil|foto de perfil)", "perfil", "", "Perfil")],
+    "roblox studio": [(_CONFIG, "configuracoes", "@alts", "as configurações"), (r"(?:caixa de ferramentas|toolbox|ferramentas)", "caixa de ferramentas", "", "Caixa de ferramentas"), (r"(?:explorador|explorer)", "explorador", "", "Explorador"), (r"(?:propriedades|properties)", "propriedades", "", "Propriedades"), (r"(?:saida|output)", "saida", "", "Saída")],
+    "gmail": [(r"(?:(?:caixa |pasta |aba )?(?:de |do )?(?:spam|lixo eletronico|span|espam))", "spam", "https://mail.google.com/mail/u/0/#spam", "o spam"), (r"(?:rascunhos?|drafts?)", "rascunhos", "https://mail.google.com/mail/u/0/#drafts", "os rascunhos"), (r"(?:(?:e-?mails? |mensagens |itens |caixa de )?(?:enviad[oa]s?|saida)|que (?:eu )?(?:mandei|enviei))", "enviados", "https://mail.google.com/mail/u/0/#sent", "os enviados"),
+              (r"(?:lixeira|lixo|apagados|excluidos|e-?mails? (?:apagados|excluidos))", "lixeira", "https://mail.google.com/mail/u/0/#trash", "a lixeira"), (r"(?:com estrela|estrelas?|e-?mails? com estrela|favoritos|marcados(?: com estrela)?)", "estrela", "https://mail.google.com/mail/u/0/#starred", "os e-mails com estrela"), (r"(?:importantes?|e-?mails? importantes)", "importantes", "https://mail.google.com/mail/u/0/#imp", "os importantes"),
+              (r"(?:promoc\w+)", "promocoes", "https://mail.google.com/mail/u/0/#category/promotions", "as promoções"), (r"(?:caixa de entrada|entrada|recebidos|e-?mails? (?:novos|recebidos)|e-?mails?|inicio)", "entrada", "https://mail.google.com/mail/u/0/#inbox", "a caixa de entrada"), (_CONFIG, "configuracoes", "https://mail.google.com/mail/u/0/#settings/general", "as configurações"), (r"(?:todos os e-?mails?|arquivados)", "todos", "https://mail.google.com/mail/u/0/#all", "todos os e-mails")],
+    "instagram": [(_MENSAGENS_D, "direct", "https://www.instagram.com/direct/inbox/", "o direct"), (r"(?:reels?|rios|riels|videos)", "reels", "https://www.instagram.com/reels/", "os reels"), (r"(?:explorar|explore|busca|descobrir|lupa)", "explorar", "https://www.instagram.com/explore/", "o explorar"), (_AVISOS_D, "notificacoes", "", "Notificações"), (_CONFIG, "configuracoes", "https://www.instagram.com/accounts/edit/", "as configurações"), (r"(?:atividade|suas? atividades?)", "atividade", "https://www.instagram.com/your_activity/", "a atividade"), (r"(?:feed|inicio|home|stories|story)", "inicio", "https://www.instagram.com/", "o início")],
+    "netflix": [(r"(?:(?:minha |a )?lista(?: d[ae] .*)?|favoritos|salvos|series salvas|filmes salvos)", "lista", "https://www.netflix.com/browse/my-list", "a sua lista"), (r"(?:series?)", "series", "https://www.netflix.com/browse/genre/83", "as séries"), (r"(?:filmes?)", "filmes", "https://www.netflix.com/browse/genre/34399", "os filmes"), (r"(?:novidades|em alta|lancamentos|bombando)", "novidades", "https://www.netflix.com/latest", "as novidades"), (r"(?:conta|" + _CONFIG[3:], "conta", "https://www.netflix.com/account", "a conta"), (r"(?:perfis|troca de perfil)", "perfis", "https://www.netflix.com/profiles", "os perfis")],
+    "youtube": [(_CONFIG, "configuracoes", "https://www.youtube.com/account", "as configurações"), (r"(?:meu |seu )?canal", "meu canal", "https://www.youtube.com/profile", "o seu canal"), (_AVISOS_D, "notificacoes", "", "Notificações"), (r"(?:youtube )?(?:studio|estudio)", "studio", "https://studio.youtube.com", "o YouTube Studio"), (r"(?:youtube )?music", "music", "https://music.youtube.com", "o YouTube Music"), (r"(?:biblioteca|voce)", "biblioteca", "https://www.youtube.com/feed/you", "a biblioteca"), (r"(?:baixados|downloads)", "downloads", "https://www.youtube.com/feed/downloads", "os downloads"), (r"(?:jogos|playables)", "jogos", "https://www.youtube.com/playables", "os jogos")],
+    "amazon": [(_CARRINHO, "carrinho", "https://www.amazon.com.br/gp/cart/view.html", "o carrinho"), (_PEDIDOS_D, "pedidos", "https://www.amazon.com.br/gp/css/order-history", "os pedidos"), (_FAVORITOS_D + r"|listas?", "desejos", "https://www.amazon.com.br/hz/wishlist/ls", "a lista de desejos"), (r"(?:ofertas(?: do dia)?|promoc\w+)", "ofertas", "https://www.amazon.com.br/gp/goldbox", "as ofertas")],
+    "shopee": [(_CARRINHO, "carrinho", "https://shopee.com.br/cart", "o carrinho"), (_PEDIDOS_D, "pedidos", "https://shopee.com.br/user/purchase/", "os pedidos"), (r"(?:cupons|cupom|vouchers?)", "cupons", "https://shopee.com.br/user/voucher-wallet", "os cupons"), (r"(?:ofertas relampago|promoc\w+|ofertas)", "ofertas", "https://shopee.com.br/flash_sale", "as ofertas"), (_AVISOS_D, "notificacoes", "https://shopee.com.br/user/notifications/order", "as notificações")],
+    "mercado livre": [(_CARRINHO, "carrinho", "https://www.mercadolivre.com.br/gz/cart", "o carrinho"), (_PEDIDOS_D, "pedidos", "https://myaccount.mercadolivre.com.br/my_purchases/list", "as compras"), (_FAVORITOS_D, "favoritos", "https://myaccount.mercadolivre.com.br/bookmarks/list", "os favoritos"), (r"(?:ofertas(?: do dia)?|promoc\w+)", "ofertas", "https://www.mercadolivre.com.br/ofertas", "as ofertas")],
+    "kabum": [(_CARRINHO, "carrinho", "https://www.kabum.com.br/carrinho", "o carrinho"), (_PEDIDOS_D, "pedidos", "", "Meus pedidos"), (r"(?:ofertas|promoc\w+|ofertas do dia)", "ofertas", "", "Ofertas")],
+    "aliexpress": [(_CARRINHO, "carrinho", "https://pt.aliexpress.com/p/shoppingcart/index.html", "o carrinho"), (_PEDIDOS_D, "pedidos", "https://pt.aliexpress.com/p/order/index.html", "os pedidos")],
+    "facebook": [(r"(?:market ?place)", "marketplace", "https://www.facebook.com/marketplace", "o Marketplace"), (_MENSAGENS_D, "mensagens", "https://www.facebook.com/messages", "as mensagens"), (_AVISOS_D, "notificacoes", "https://www.facebook.com/notifications", "as notificações"), (r"(?:grupos)", "grupos", "https://www.facebook.com/groups/feed/", "os grupos"), (r"(?:(?:meu )?perfil)", "perfil", "https://www.facebook.com/me", "o seu perfil"), (_AMIGOS_D, "amigos", "https://www.facebook.com/friends", "os amigos"), (_CONFIG, "configuracoes", "https://www.facebook.com/settings", "as configurações"), (_FAVORITOS_D, "salvos", "https://www.facebook.com/saved", "os salvos"), (r"(?:videos|watch|reels?)", "videos", "https://www.facebook.com/watch", "os vídeos")],
+    "twitter": [(_MENSAGENS_D, "mensagens", "https://x.com/messages", "as mensagens"), (_AVISOS_D, "notificacoes", "https://x.com/notifications", "as notificações"), (_FAVORITOS_D, "salvos", "https://x.com/i/bookmarks", "os salvos"), (_CONFIG, "configuracoes", "https://x.com/settings", "as configurações"), (r"(?:explorar|em alta|assuntos do momento|trends?)", "explorar", "https://x.com/explore", "o explorar")],
+    "tiktok": [(_MENSAGENS_D, "mensagens", "https://www.tiktok.com/messages", "as mensagens"), (r"(?:seguindo)", "seguindo", "https://www.tiktok.com/following", "o seguindo"), (r"(?:explorar)", "explorar", "https://www.tiktok.com/explore", "o explorar"), (r"(?:lives?|ao vivo)", "lives", "https://www.tiktok.com/live", "as lives"), (_CONFIG, "configuracoes", "https://www.tiktok.com/setting", "as configurações")],
+    "twitch": [(r"(?:seguindo|canais que (?:eu )?sigo|canais seguidos)", "seguindo", "https://www.twitch.tv/directory/following", "os canais que segue"), (r"(?:explorar|procurar|categorias)", "explorar", "https://www.twitch.tv/directory", "o explorar"), (_CONFIG, "configuracoes", "https://www.twitch.tv/settings/profile", "as configurações")],
+    "linkedin": [(_MENSAGENS_D, "mensagens", "https://www.linkedin.com/messaging/", "as mensagens"), (r"(?:vagas|empregos|trabalhos)", "vagas", "https://www.linkedin.com/jobs/", "as vagas"), (_AVISOS_D, "notificacoes", "https://www.linkedin.com/notifications/", "as notificações"), (r"(?:(?:meu )?perfil)", "perfil", "https://www.linkedin.com/in/me/", "o seu perfil"), (r"(?:rede|conexoes|contatos)", "rede", "https://www.linkedin.com/mynetwork/", "a sua rede")],
+    "github": [(r"(?:repositorios|projetos)", "repositorios", "https://github.com/repos", "os repositórios"), (_AVISOS_D, "notificacoes", "https://github.com/notifications", "as notificações"), (_CONFIG, "configuracoes", "https://github.com/settings/profile", "as configurações"), (r"(?:em alta|trending|explorar)", "em alta", "https://github.com/trending", "o em alta")],
+    "google drive": [(r"(?:recentes|arquivos recentes)", "recentes", "https://drive.google.com/drive/recent", "os recentes"), (r"(?:lixeira|lixo)", "lixeira", "https://drive.google.com/drive/trash", "a lixeira"), (r"(?:compartilhados(?: comigo)?)", "compartilhados", "https://drive.google.com/drive/shared-with-me", "os compartilhados"), (r"(?:com estrela|favoritos|estrelas)", "estrela", "https://drive.google.com/drive/starred", "os com estrela"), (r"(?:armazenamento|espaco)", "armazenamento", "https://drive.google.com/drive/quota", "o armazenamento"), (r"(?:meus arquivos|arquivos|meu drive)", "arquivos", "https://drive.google.com/drive/my-drive", "o seu Drive")],
+    "roblox": [(r"(?:catalogo|loja(?: de (?:itens|avatar|roupas))?|marketplace)", "catalogo", "https://www.roblox.com/catalog", "o catálogo"), (_AMIGOS_D, "amigos", "https://www.roblox.com/users/friends", "os amigos"), (r"(?:avatar|personagem|boneco)", "avatar", "https://www.roblox.com/my/avatar", "o avatar"), (_MENSAGENS_D, "mensagens", "https://www.roblox.com/my/messages", "as mensagens"), (r"(?:inventario|itens)", "inventario", "https://www.roblox.com/users/inventory", "o inventário"), (_CONFIG, "configuracoes", "https://www.roblox.com/my/account", "as configurações"), (r"(?:jogos|experiencias|descobrir)", "jogos", "https://www.roblox.com/charts", "os jogos"), (r"(?:grupos|comunidades)", "grupos", "", "Comunidades"), (r"(?:transacoes)", "transacoes", "https://www.roblox.com/transactions", "as transações"), (r"(?:criacoes|criador|painel do criador)", "criacoes", "https://create.roblox.com/dashboard/creations", "as suas criações")],
+    "chatgpt": [(r"(?:gpts?)", "gpts", "https://chatgpt.com/gpts", "os GPTs"), (r"(?:biblioteca|imagens)", "biblioteca", "https://chatgpt.com/library", "a biblioteca"), (r"(?:nova conversa|conversa nova|chat novo|novo chat)", "nova conversa", "https://chatgpt.com/?model=auto", "uma conversa nova"), (_CONFIG, "configuracoes", "https://chatgpt.com/#settings", "as configurações")],
+    "claude": [(r"(?:projetos)", "projetos", "https://claude.ai/projects", "os projetos"), (r"(?:conversas|historico|chats)", "conversas", "https://claude.ai/recents", "as conversas"), (r"(?:artefatos|artifacts)", "artefatos", "https://claude.ai/artifacts", "os artefatos"), (_CONFIG, "configuracoes", "https://claude.ai/settings", "as configurações"), (r"(?:nova conversa|conversa nova|chat novo|novo chat)", "nova conversa", "https://claude.ai/new", "uma conversa nova")],
+    "reddit": [(_MENSAGENS_D, "mensagens", "https://www.reddit.com/chat", "as mensagens"), (_AVISOS_D, "notificacoes", "https://www.reddit.com/notifications", "as notificações"), (_CONFIG, "configuracoes", "https://www.reddit.com/settings", "as configurações"), (r"(?:popular(?:es)?|em alta)", "popular", "https://www.reddit.com/r/popular/", "os populares")],
+    "pinterest": [(r"(?:pastas|salvos|meus pins)", "salvos", "", "Salvos"), (_AVISOS_D, "notificacoes", "https://br.pinterest.com/notifications/", "as notificações"), (_CONFIG, "configuracoes", "https://br.pinterest.com/settings", "as configurações")],
+    "crunchyroll": [(r"(?:(?:minha )?lista|favoritos|watchlist|crunchylist)", "lista", "https://www.crunchyroll.com/pt-br/watchlist", "a sua lista"), (r"(?:historico)", "historico", "https://www.crunchyroll.com/pt-br/history", "o histórico"), (r"(?:calendario|lancamentos)", "calendario", "https://www.crunchyroll.com/pt-br/simulcastcalendar", "o calendário")],
+    "google": [(_CONFIG, "configuracoes", "https://www.google.com/preferences", "as configurações")],
+}
+_ATALHO_DENTRO = {"virgula": (0x11, 0xBC), "liked": (0x12, 0x10, 0x53), "prefs": (0x11, 0x50), "alts": (0x12, 0x53)}
+_TUBO_DENTRO = [(r"(?:inscric\w+|inscritos|canais que (?:eu )?(?:sigo|assino)|canais inscritos)", "inscricoes"), (r"(?:historico(?: de (?:videos|exibicao))?|(?:os )?videos? que (?:eu )?(?:vi|ja vi|assisti))", "historico"), (r"(?:assistir (?:mais tarde|depois)|ver (?:mais tarde|depois)|videos (?:pra|para) (?:ver|assistir) (?:mais tarde|depois)|mais tarde|lista de (?:assistir|ver) (?:mais tarde|depois))", "depois"),
+                (r"(?:videos? (?:curtidos?|que (?:eu )?(?:curti|gostei)|favoritos)|curtidos|curtidas|favoritos)", "curtidos"), (r"(?:playlists?|listas(?: de reproducao)?)", "playlists"), (r"(?:shorts?|xorts?|videos? curtos?)", "shorts"), (r"(?:inicio|home|pagina inicial|tela inicial|comeco)", "inicio")]
+_PAG_CHROME = [(r"(?:(?:paginas?|sites|itens) )?favorit\w+|marcadores|bookmarks?", "favoritos"), (r"historico(?: de (?:navegacao|pesquisas?|sites|busca))?", "historico"), (r"(?:downloads?|dawnloads?|baixados|arquivos baixados)", "downloads"), (r"(?:extensoes|extensao|plugins?|complementos)", "extensoes"), (_CONFIG, "configuracoes")]
+# palavras que só fazem sentido dentro de um programa ou site: valem mesmo sem eu ter o endereço
+_COISA_DE_DENTRO = re.compile(rf"(?:{_CONFIG}|{_BIBLIOTECA}|{_LOJA_D}|{_BAIXADOS}|{_AMIGOS_D}|{_CARRINHO}|{_PEDIDOS_D}|{_AVISOS_D}|{_MENSAGENS_D}|{_FAVORITOS_D}|(?:meu )?perfil|historico|grupos?|comunidades?|contas?|menu|inicio|home|pagina inicial|tela inicial|explorar|seguindo|seguidores|eventos|ajuda|suporte|recentes|projetos?|modelos|templates|equipes?|canais|agenda|calendario|contatos|stories|lives?|ao vivo|status|inventario|avatar|ranking|missoes|conquistas|salas?|lixeira|rascunhos?|enviados|spam|series|filmes|animes|lancamentos|novidades|categorias|cupons|ofertas|promoc\w+|assinaturas?|fila|plugins?|extensoes|atalhos|ferramentas|camadas|efeitos)")
+
+def _dono(nome):
+    """("navegador" | "google" | "windows" | "site" | "programa", nome) de quem contém a coisa; ou None."""
+    n = re.sub(r"^(?:(?:o|a|os|as|meu|minha|site|programa|aplicativo|app|pagina|janela|launcher) (?:d[oae] )?)+", "", nome.strip())
+    if re.fullmatch(_E_NAVEGADOR, n):
+        return "navegador", "chrome"
+    if re.fullmatch(_E_GOOGLE, n):
+        return "google", "google"
+    if re.fullmatch(_E_WINDOWS, n):
+        return "windows", "windows"
+    if not n or len(n.split()) > 3 or n in PASTAS_WINDOWS:
+        return None
+    n = {"zap": "whatsapp", "whats": "whatsapp", "zapzap": "whatsapp", "insta": "instagram", "face": "facebook", "x": "twitter", "epic": "epic games", "stim": "steam", "istim": "steam", "estim": "steam", "drive": "google drive", "email": "gmail", "e-mail": "gmail", "e mail": "gmail", "vs code": "visual studio code", "vscode": "visual studio code", "you tube": "youtube", "iutube": "youtube", "mercadolivre": "mercado livre",
+         "chat gpt": "chatgpt", "chat": "chatgpt", "netiflix": "netflix", "espotifai": "spotify", "spotfy": "spotify", "studio": "roblox studio", "tik tok": "tiktok", "ali express": "aliexpress", "discordia": "discord", "discorde": "discord", "ml": "mercado livre"}.get(n, n)
+    so_site = n in SITES and n not in ("whatsapp",) and n not in OUTROS_NOMES
+    if n in LUGAR_DENTRO:
+        return ("site" if n in SITES or n in ("roblox",) else "programa") if n not in ("whatsapp", "steam", "epic games", "roblox studio") else "programa", n
+    if n in OUTROS_NOMES and OUTROS_NOMES[n] in LUGAR_DENTRO:
+        return "programa", OUTROS_NOMES[n]
+    if so_site:
+        return "site", n
+    s = qual_site(n, exato=True)
+    if s in LUGAR_DENTRO or s and not (n in _CONHECIDOS or any(junto(k) == junto(n) for k in APPS)):
+        return "site", s
+    if n in _CONHECIDOS or any(junto(k) == junto(n) for k in APPS):
+        return "programa", n
+    return None
+
+def _um_site(x):
+    """O nome do site, se x for um site (com ou sem programa no PC)."""
+    n = re.sub(r"^(?:(?:o|a|os|as|meu|minha|site|pagina|aba) (?:d[oae] )?)+", "", x.strip())
+    n = {"zap": "whatsapp", "zapzap": "whatsapp", "whats": "whatsapp", "insta": "instagram", "x": "twitter", "you tube": "youtube", "iutube": "youtube", "chat gpt": "chatgpt"}.get(n, n)
+    if n in SITES or n in _NA_WEB:
+        return n
+    if OUTROS_NOMES.get(n, n) in _NA_WEB:
+        return n if n in SITES else OUTROS_NOMES.get(n, n)
+    s = qual_site(n, exato=True) if n and len(n.split()) < 4 else ""
+    return s if s and "." not in s else ""
+
+def _nome_de(x):
+    return {"youtube": "YouTube", "whatsapp": "WhatsApp", "chatgpt": "ChatGPT", "github": "GitHub", "tiktok": "TikTok", "linkedin": "LinkedIn", "epic games": "Epic Games", "gmail": "Gmail"}.get(x) or nome_bonito(x)
+
+def _lugar(dono, x):
+    """O que ele chamou de x, dentro do dono: (nome curto, endereço, fala)."""
+    for padrao, curto, link, fala in LUGAR_DENTRO.get(dono, ()):
+        if re.fullmatch(padrao, x):
+            return curto, link, fala
+    return None
+
+def _na_aba_do_navegador(x):
+    m = re.fullmatch(rf"(?:a |o )?(?:(?P<a>{_ORD_VIDEO}|ultima) (?:aba|guia|pagina)|(?:aba|guia) (?:numero )?(?P<b>\d{{1,2}}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove))", x)
+    if not m:
+        return None
+    d = m["a"] or m["b"]
+    if d == "ultima":
+        return -1
+    k = re.sub(r"\D", "", d)
+    return int(k) if k else {"uma": 1, "duas": 2, "nove": 9, "non": 9, "decim": 10}.get(d) or next((v + 1 for p, v in sorted(_VEZ_VIDEO.items(), key=lambda i: -len(i[0])) if d.startswith(p)), None)
+
+def _dentro(x, dono, cru="", certo=True):
+    """A ordem para "x dentro do dono", ou None."""
+    tipo, d = dono
+    x = re.sub(r" (?:la|ai|aqui|direto|bem)$", "", x)
+    sem = re.sub(rf"^{_ROTULO}", "", x).strip()
+    rotulado = bool(re.match(r"(?:(?:a|o|as|os) )?(?:aba|parte|sessao|secao|tela|pagina|area|guia|menu|botao|opcao|painel|link) (?:inicial )?(?:d[oae]s?|com|chamad[oa]|escrit[oa])\b", x))
+    if not sem or tipo != "windows" and not _lugar(d, sem) and re.fullmatch(r"(?:aba|guia|pagina|site|janela|tela|app|aplicativo|programa|parte|menu|link|icone|video|videos|musica|som|volume)s?", sem):
+        return None
+    if tipo in ("navegador", "google"):
+        i = _na_aba_do_navegador(x)
+        if i:
+            return aba_numero, (i,)
+        for p, k in _PAG_CHROME:
+            if re.fullmatch(p, sem) and (tipo == "navegador" or k != "favoritos"):
+                return chrome_faz, ("pagina", "", k)
+        if sem in _DO_GOOGLE and (tipo == "google" or sem not in ("fotos", "foto", "conta", "loja", "notas", "documentos", "documento", "imagens")):
+            return abrir, (_BONITO_GOOGLE.get(_DO_GOOGLE[sem], nome_bonito(_DO_GOOGLE[sem])), False)
+        s = _um_site(sem)
+        if s and s != "google":
+            tem_programa = s in _NA_WEB or s == "whatsapp" or s in SITES and any(junto(k) == junto(s) for k in APPS) and not app_do_navegador(s)
+            return (abrir_na_web if tem_programa else abrir), ((_nome_de(s),) if tem_programa else (_nome_de(s), False))
+        return None
+    if tipo == "windows":
+        if re.fullmatch(_CONFIG, sem):
+            return abrir, ("configurações", False)
+        y = re.sub(rf"^(?:{_CONFIG}|painel) (?:d[oae]s? )?|(?: (?:d[ao]s?|n[ao]s?|em))? {_CONFIG}$", "", sem).strip()
+        y = re.sub(rf"^{_ROTULO}", "", y)
+        y = {"programas instalados": "aplicativos", "aplicativos instalados": "aplicativos", "apps instalados": "aplicativos"}.get(y, y)
+        pasta = re.sub(r"^pasta (?:d[oae]s? )?", "", y)
+        if pasta in PASTAS_WINDOWS and not (y != sem and y in TELAS_AJUSTE):
+            return abrir, (pasta, False)
+        t = y if y in TELAS_AJUSTE else re.sub(r"s$", "", y) if re.sub(r"s$", "", y) in TELAS_AJUSTE else ""
+        if t and (y != sem or rotulado or t not in ("video", "monitor", "tela", "data", "hora", "relogio", "conta", "disco", "volume", "brilho", "jogos", "programas", "camera", "espaco")):
+            return abrir, (f"configurações de {_ACENTO_AJUSTE.get(t, t)}", False)
+        if y == sem and eh_programa(sem) and not re.search(r"\b(?:tela|volume|som)\b", sem):
+            return abrir, (_original(cru, sem) or sem, False)
+        return None
+    # dentro de um programa ou de um site
+    if sem in (d, junto(d)) or _um_site(sem) == d:
+        return None
+    if d == "youtube":
+        m = re.fullmatch(r"(?:canal|canais) (?:d[oae]s? |chamado )?(?!que\b|inscrit)(.{2,40})", sem)
+        if m:
+            return abrir_dentro, ("youtube", "canal " + (_original(cru, m[1]) or m[1]))
+        k = next((k for p, k in _TUBO_DENTRO if re.fullmatch(p, sem)), None)
+        if k:
+            return tubo, ("pagina", k)
+    if d == "whatsapp":
+        m = re.fullmatch(r"(?:conversa|conversas|chat|contato|papo|bate papo|mensagens?) (?:com |d[oae]s? )(?:o |a |meu |minha )?(.{2,40})", sem)
+        if m and not re.match(r"arquivad|nov[ao]s?\b", m[1]):
+            return whatsapp_conversa, (_original(cru, m[1]) or m[1],)
+        m = re.fullmatch(r"grupo (?:d[oae]s? |chamado )?(.{2,40})", sem)
+        if m:
+            return whatsapp_conversa, (_original(cru, m[1]) or m[1],)
+    if d == "spotify":
+        l = _lugar(d, sem)
+        m = None if l else re.fullmatch(r"(?:(?:playlist|album|disco|podcast|radio) .{2,50}|(?:as )?(?:musicas?|cancao|som) (?:d[oae]s? )?(.{2,50}))", sem)
+        if m:
+            y = m[1] or sem
+            return tocar_spotify, (_original(cru, y) or y,)
+    if d in ("steam", "epic games", "roblox"):
+        m = re.fullmatch(r"(?:jogo|game) (?:d[oae] |chamado )?(.{2,40})", sem)
+        if m and d != "roblox":
+            return abrir, (_original(cru, m[1]) or m[1], False)
+        if d == "steam" and not _lugar(d, sem) and eh_programa(sem) and not _um_site(sem):
+            return abrir, (_original(cru, sem) or sem, False)
+    l = _lugar(d, sem) or _lugar(d, re.sub(r"^(?:a |o )?(?:aba|parte|tela|pagina|secao|sessao|area|guia|menu|lista)s? ", "", sem))
+    if l:
+        return abrir_dentro, (_nome_de(d) if d not in _CONHECIDOS or d in LUGAR_DENTRO else d.title(), l[0])
+    if certo and len(sem.split()) < 5 and (rotulado or _COISA_DE_DENTRO.fullmatch(sem)) and not re.search(r"\b(?:video|musica|site|foto|arquivo|pasta|som|volume)\b", sem):
+        return abrir_dentro, (_nome_de(d), _original(cru, sem) or sem)
+    return None
+
+_BONITO_GOOGLE = {"google tradutor": "Google Tradutor", "google fotos": "Google Fotos", "google maps": "Google Maps", "gmail": "Gmail", "google drive": "Google Drive", "google docs": "Google Docs", "conta do google": "conta do Google"}
+_ACENTO_AJUSTE = {"notificacoes": "notificações", "notificacao": "notificações", "atualizacoes": "atualizações", "atualizacao": "atualização", "personalizacao": "personalização", "video": "vídeo", "audio": "áudio", "resolucao": "resolução", "inicializacao": "inicialização"}
+
+def _original(cru, parte):
+    """O pedaço como ele falou, com acento e maiúscula."""
+    c = re.sub(r"\s+", " ", re.sub(r"[,;:!?…\"“”]+|\.(?=\s|$)", " ", cru)).strip()
+    k = simples(c).find(parte)
+    return c[k:k + len(parte)] if k >= 0 and len(simples(c)) == len(c) else ""
+
+def ouvir_melhor(texto):
+    """Conserta o que a escuta costuma errar em frases de abas e de passos."""
+    t = re.sub(r"\b(?:h?abas?|aba)\b(?=[\s,.!?]|$)", lambda m: m[0].lstrip("hH") if m[0][0] in "hH" else m[0], str(texto), flags=re.I)
+    t = re.sub(r"\b([1-9]|1[0-2]) ?[ªa°º] (?=(?:aba|guia)\b)", lambda m: ("", "primeira", "segunda", "terceira", "quarta", "quinta", "sexta", "sétima", "oitava", "nona", "décima", "décima primeira", "décima segunda")[int(m[1])] + " ", t, flags=re.I)
+    t = re.sub(r"\b(primeir|segund|terceir|quart|quint|sext|últim|ultim)o (?=(?:aba|guia)\b)", r"\1a ", t, flags=re.I)
+    t = re.sub(r"\b(segunda|terceira|quarta|quinta|primeira|última|ultima|próxima|proxima|outra|nova|aquela|essa) (?:a aba|ava|haba|alba|arpa|abba)(?=[\s,.!?]|$)", r"\1 aba", t, flags=re.I)
+    t = re.sub(r"^((?:(?:ei|ok|ô|o)[\s,]+)?(?i:jarvis)[\s,]+)?(?i:mand[ae]|fal[ae]|envi[ae]|diz|diga|avis[ae]|escrev[ae]|respond[ae]) (pr[ao]|para [ao]|para|ao|à) ([A-ZÀ-Ú][\wÀ-ú]+(?: [A-ZÀ-Ú][\wÀ-ú]+)?)\s*(?::|,(?!\s*(?:e|depois|a[ií]|da[ií]|ent[aã]o|em seguida|por|no|na|feito)\b))\s*(?=\S)", r"\1manda mensagem \2 \3 dizendo ", t)
+    t = re.sub(r"\byou ?tub[ei]?\b|\b(?:iu ?tube|iutubi|yutube|youtubi)\b", "YouTube", t, flags=re.I)
+    t = re.sub(r"\b(?:espera|espere|esperar|aguarde|aguardar)(?: (?:aí|ai|só|so))* (?=(?:(?:ele|ela|isso|o site|a página|a pagina|tudo) )?(?:carregar|abrir|terminar|acabar|aparecer|um pouco|um pouquinho|um instante|um momento)\b)", "aguarda ", t, flags=re.I)
+    return re.sub(r"\b(?:espera|espere|esperar|dá um tempo de|da um tempo de|aguarde|aguardar)(?: (?:aí|ai|só|so|uns|umas|mais|por))* (?=(?:\w+ )?(?:\w+ e )?\w+ (?:segundos?|minutos?|segundinhos?|minutinhos?)\b)", "aguarda ", t, flags=re.I)
+
+_NUNCA_DENTRO = re.compile(r"\b(?:quando|sempre que|toda vez|todo dia|assim que|me (?:avis|lembr|acord)\w*|lembrete|dizendo|falando que|escrevendo|pergunt\w*|traduz\w*|pesquis\w*|procur\w*|busqu\w*|googl(?:a|ar|ando)|toc(?:a|ar)|toque|nao|rotina|modo|aula|explic\w*|resum\w*|sobre|menos|exceto|lado|esquerda|direita|apag\w*|exclu\w*|delet\w*|instal(?:a|e|ar)|baix(?:a|e|ar)|compr(?:a|e|ar)|nova aba|aba nova|outra aba|nova guia|guia anonima|favorit(?:a|e|ar)|grupo de abas|minimizad[oa]|segundo plano)\b")
+
+_SUBJUNTIVO = {"fosse": "vai", "desse": "dá", "fizesse": "faz", "pusesse": "põe", "trouxesse": "traz", "visse": "vê", "lesse": "lê", "dissesse": "diz"}
+
+def sem_subjuntivo(t):
+    """"Queria que você abrisse o YouTube e fosse para a segunda aba" vira "abre... e vai..."."""
+    if not re.search(r"\b(?:queria|gostaria|adoraria|bom se|legal se|podia ser que)\b", str(t), re.I):
+        return t
+    return re.sub(r"\b(?:(fosse|desse|fizesse|pusesse|trouxesse|visse|lesse|dissesse)|(\w{2,})(asse|isse|esse))\b", lambda m: _SUBJUNTIVO[m[1].lower()] if m[1] else m[2] + ("a" if m[3] == "asse" else "e") if simples(m[2] + ("a" if m[3] == "asse" else "e")) in _DE_VERBO else m[0], str(t), flags=re.I)
+
+def _pedido_de_dentro(texto):
+    """A frase sem o "Jarvis", os rodeios e as palavras do fim."""
+    texto = sem_subjuntivo(texto)
+    n = _pedido_liso(texto)
+    n = re.sub(r"^(?:(?:entao|ai|ei|o|ou|oh|bom|bem|agora|por favor|depois|e|ta|olha|cara|mano|tipo|tipo assim|eu (?:quero|queria|preciso|gostaria)(?: (?:de )?que voce| que| de)?|quero que(?: voce)?|queria que(?: voce)?|preciso que(?: voce)?|voce (?:pode|consegue|poderia)|pode|consegue|poderia|da pra|tem como|sera que (?:voce |da pra )?|vai la e|vai e|faz (?:o |um )?favor (?:de|e)?|me faz (?:o |um )?favor (?:de|e)?|bora|vamos|trate de|trata de|quero|eu) )+(?=\w)", lambda m: m[0] if re.match(r"(?:o|e|eu quero|quero|queria|eu queria) $", m[0]) and not re.match(_ABRE_DENTRO + " ", n[m.end():]) and m[0].startswith(("o ", "quero", "eu q", "queria")) else "", n)
+    return _sem_ponta(n)
+
+def rotear_dentro(texto, dono=None):
+    try:
+        return _rotear_dentro(texto, dono)
+    except Falha:
+        return None
+    except Exception as e:  # esta camada só ajuda: um erro nela não pode tirar o que já funcionava
+        print("Dentro de:", repr(e)[:160])
+        return None
+
+_TOCA_DENTRO = re.compile(r"(?:toc(?:a|ar)|toque|reproduz\w*|solt(?:a|e|ar)|rod(?:a|e|ar)|d[ae] play em|(?:coloc|bot)\w* (?:pra|para) tocar|escut(?:a|ar)|ouvir|quero ouvir) (?:o |a |os |as |uma? |minhas? |meus? )*(?P<x>.{2,60}?) (?:d[oe]|pel[oa]|dentro d[oe]|usando o|la d[oe]|de dentro d[oe]|que (?:ta|esta|tem|fica) n[oa]) (?P<d>spotify|espotifai|spotfy|youtube|you tube)")
+
+def _rotear_dentro(texto, dono=None):
+    """"Abre as configurações do Discord", "no Google, abre o YouTube", "fecha o YouTube do navegador". dono: onde ele já está, quando um passo veio antes."""
+    n = _pedido_de_dentro(texto)
+    m = _TOCA_DENTRO.fullmatch(n) if n else None
+    if m and not re.fullmatch(r"(?:musicas?|som|video|videos|ultim[oa] .*|proxim[oa] .*|volume.*)", m["x"]):
+        x = _original(texto, m["x"]) or m["x"]
+        return (tocar_video if m["d"].startswith("you") else tocar_spotify), (x,)
+    m = re.fullmatch(rf"(?:abr\w*|coloc\w*|bot\w*|entr\w*) (?:n?[oa] )?(?P<x>[\w ]{{3,20}}?) (?:em|na|com a) tela (?:cheia|inteira|toda)", n) if n else None
+    if m and _um_site(m["x"]) and not re.search(r"\bvideo\b", m["x"]):
+        a = rotear_dentro(f"abre o {m['x']} do navegador")
+        return (varios, ([a, (tela_cheia, (True,))],)) if a else None
+    if not n or not 2 <= len(n.split()) <= 18 or _NUNCA_DENTRO.search(n):
+        return None
+    # "no Discord, abre as configurações"
+    m = re.fullmatch(rf"(?:(?:la |ai )?(?:dentro |la dentro |ai dentro )?(?:d[oae]|n[oa]|em|pel[oa]|usando [oa]|com [oa]|la n[oa])) (?P<d>[\w .-]{{1,24}}?) (?:ai |la |voce |ja |entao )*(?P<v>{_ABRE_DENTRO}) {_ENTRE_DENTRO}(?P<x>.{{2,50}})", n)
+    if m and _dono(m["d"]):
+        a = _dentro(m["x"].strip(), _dono(m["d"]), texto)
+        if a:
+            return a
+    v = re.match(rf"{_ABRE_DENTRO} (?={_ENTRE_DENTRO}\w)", n)
+    solto = not v and re.match(r"(?:o |a |os |as |minhas? |meus? )", n)
+    if v and dono is None and re.match(r"clic|cliq|apert|selec", n) and not re.search(r"\b(?:aba|guia)\b", n):
+        return None  # "clica nas configurações do Discord": ele já está vendo o programa
+    if v or solto and dono is None and re.match(rf"(?:o|a|os|as|minhas?|meus?) (?:{_COISA_DE_DENTRO.pattern}) ", n) and len(n.split()) < 7:
+        corpo = n[v.end():] if v else n
+        # "abre no Google o YouTube", "abre lá no Discord as configurações"
+        m = re.fullmatch(rf"(?:(?:la |ai |aqui |pra mim )*(?:(?:de )?dentro )?(?:d[oa]|n[oa]|em|pel[oa])) (?P<d>[\w .-]{{1,24}}?) (?:ai |la )?(?P<x>(?:o|a|os|as|meus?|minhas?) .{{2,50}})", corpo)
+        if m and _dono(m["d"]):
+            a = _dentro(m["x"], _dono(m["d"]), texto)
+            if a:
+                return a
+        entre = re.match(_ENTRE_DENTRO, corpo + " ")
+        alvo = corpo[entre.end():] if entre else corpo
+        # "a biblioteca da Steam": o dono é o último nome da frase
+        for m in reversed(list(re.finditer(rf"(?= {_LIGA_DENTRO} ?)", " " + corpo))):
+            x = corpo[:max(0, m.start())].strip()
+            r = re.match(rf"{_LIGA_DENTRO} ?", corpo[m.start():].lstrip())
+            d = corpo[m.start():].lstrip()[r.end():].strip() if r else ""
+            if not x or not d or not _dono(d):
+                continue
+            dd = _dono(d)
+            x = re.sub(rf"^{_ENTRE_DENTRO}", "", x + " ").strip() or x
+            inteiro = re.sub(r"^(?:o|a|os|as|n[oa]|pr[oa]|meu|minha|ao) ", "", corpo)
+            if inteiro in SITES or inteiro in PROGRAMAS or inteiro in _CONHECIDOS or any(k == inteiro for k in APPS):
+                return None  # "a loja do Roblox", "o criador do Roblox": o nome é esse mesmo
+            a = _dentro(x, dd, texto)
+            if a:
+                return a
+        # "abre a Steam na biblioteca", "abre o Discord nas configurações"
+        m = re.fullmatch(r"(?:o |a |n[oa] |meu |minha )?(?P<d>[\w .-]{2,24}?) (?:direto |ja |la )*(?:n[oa]s?|em) (?P<x>(?:minha |meu |parte d[oae]s? |aba d[oae]s? |tela d[oae]s? |area d[oae]s? )?.{2,40})", corpo)
+        if m and _dono(m["d"]) and _dono(m["d"])[0] in ("programa", "site", "navegador"):
+            a = _dentro(m["x"], _dono(m["d"]), texto, False)
+            if a and a[0] in (abrir_dentro, tubo, chrome_faz):
+                return a
+        if dono and alvo:  # ele já está no Discord: "vai nas configurações"
+            a = _dentro(re.sub(rf"^{_ENTRE_DENTRO}", "", alvo + " ").strip() or alvo, dono, texto, False)
+            if a and a[0] in (abrir_dentro, tubo, chrome_faz):
+                return a
+        return None
+    # outros verbos: fechar, minimizar, aumentar... o dono só diz de qual deles ele fala
+    m = re.fullmatch(rf"(?P<v>(?:fech|encerr|sai|minimiz|maximiz|atualiz|recarreg)\w*) (?:d[oa] |o |a |os |as |meu |minha )*(?P<x>[\w .-]{{2,24}}?) {_LIGA_DENTRO} ?(?P<d>{_E_NAVEGADOR}|{_E_GOOGLE}|{_E_WINDOWS})", n)
+    if m and re.match(r"fech|encerr|sai", m["v"]) and not re.search(r"\b(?:abas?|guias?|janelas?|tudo|programas?|paginas?)\b", m["x"]):
+        s = _um_site(m["x"])
+        if s and _dono(m["d"])[0] in ("navegador", "google"):
+            return fechar_aba, (_nome_de(s),)
+        if _dono(m["d"])[0] == "windows" and eh_programa(m["x"]):
+            return entender(f"fecha o {_original(texto, m['x']) or m['x']}")
+    if m and re.match(r"m[ia][nx]imiz", m["v"]) and _dono(m["d"])[0] == "windows" and eh_programa(m["x"]):
+        return entender(f"{m['v']} o {_original(texto, m['x']) or m['x']}")
+    return None
+
+# ---------- fazer ----------
+def _ir_no_site(url, casa):
+    """Usa a aba que já está nesse site; sem ela, a aba de agora; sem navegador, abre um."""
+    if ponte_ligada():
+        try:
+            a = aba_do_endereco(casa)
+            if a:
+                na_aba("abrir", 8, aba=a["id"], url=url)
+                js = janelas_dele() if os.name == "nt" else []
+                if js:
+                    trazer_para_frente(js[0]["id"])
+                return
+        except Falha as e:
+            print("Dentro do site:", e)
+    if not abrir_aqui(url):
+        webbrowser.open(url)
+
+def abrir_na_web(nome):
+    """"O WhatsApp do navegador": o site, mesmo havendo o programa."""
+    n = simples(nome).strip()
+    url = _NA_WEB.get(OUTROS_NOMES.get(n, n)) or _NA_WEB.get(n) or endereco_do_site(n) or (casa_do_site(qual_site(n, exato=True)) if qual_site(n, exato=True) else "")
+    if not url:
+        raise Falha(f"Não conheço o endereço de {nome}, senhor.")
+    try:
+        a = aba_do_endereco(url)
+        if a:
+            return mostrar_aba(a)
+    except Falha as e:
+        print("Aba do site:", e)
+    if not abrir_aqui(url):
+        webbrowser.open(url)
+    return {"fala": f"Abrindo {nome} no navegador, senhor.", "cartao": None}
+
+def _esperar_janela(nome, segundos=25):
+    fim = time.time() + segundos
+    while time.time() < fim:
+        js = achar_janelas(nome)
+        if js:
+            return js[0]
+        time.sleep(0.5)
+    return None
+
+def abrir_dentro(dono, coisa):
+    """Abre a coisa que fica dentro de um programa ou site: pelo endereço dele, pelo atalho dele ou clicando no que está escrito."""
+    d = (_dono(simples(dono)) or ("programa", simples(dono)))[1]
+    n = simples(coisa).strip()
+    if d == "youtube" and n.startswith("canal "):
+        quem = coisa.strip()[6:].strip()
+        _ir_no_site("https://www.youtube.com/results?sp=EgIQAg%3D%3D&search_query=" + urllib.parse.quote_plus(quem), SITES["youtube"])
+        return {"fala": f"Estes são os canais com o nome {quem}, senhor.", "cartao": None}
+    l = next(((c, link, fala) for _, c, link, fala in LUGAR_DENTRO.get(d, ()) if c == n), None) or _lugar(d, n)
+    curto, link, fala = l or (n, "", coisa)
+    if not link.startswith("http") and not APPS:
+        carregar_apps()
+    instalado = any(junto(k).startswith(junto(d)) for k in APPS) and not app_do_navegador(d)
+    no_site = bool(re.match(r"https?:", link)) or not link and (d in SITES or bool(qual_site(d, exato=True))) and not (d == "whatsapp" or instalado)
+    casa = endereco_do_site(d) or (casa_do_site(qual_site(d, exato=True)) if qual_site(d, exato=True) else "")
+    certo = lambda: {"fala": f"Abrindo {fala} do {_nome_de(d)}, senhor.".replace(" do Steam", " da Steam").replace(" do Netflix", " da Netflix").replace(" do Amazon", " da Amazon").replace(" do Shopee", " da Shopee").replace(" do Twitch", " da Twitch").replace(" do Epic", " da Epic").replace(" do Crunchyroll", " da Crunchyroll").replace(" do KaBuM", " da KaBuM"), "cartao": None}
+    if link.startswith("http"):
+        _ir_no_site(link, casa or link)
+        return certo()
+    so_windows()
+    if link and not link.startswith("@"):
+        try:
+            os.startfile(link)
+            return certo()
+        except OSError as e:  # o programa não está instalado, ou não conhece o endereço
+            print("Dentro do programa:", repr(e)[:120])
+            if d not in SITES and not _NA_WEB.get(d) and not eh_programa(d):
+                raise Falha(f"Não encontrei {_nome_de(d)} neste computador, senhor.") from None
+    if no_site:
+        _ir_no_site(casa, casa)
+        time.sleep(3)
+        r = clicar_na_tela(fala if l else coisa)
+        return r
+    aberta = achar_janelas(d)
+    if not aberta:
+        abrir(d)
+        j_ = _esperar_janela(d)
+        if not j_:
+            raise Falha(f"Abri {_nome_de(d)}, senhor, mas a janela demorou a aparecer. Peça de novo quando ela abrir.")
+        time.sleep(4)  # a janela aparece antes de o programa terminar de carregar
+    else:
+        j_ = aberta[0]
+    agir_na_janela(j_, "mostrar")
+    trazer_para_frente(j_["id"])
+    time.sleep(0.4)
+    if link.startswith("@"):
+        if bibliotecas()[0].GetForegroundWindow() != j_["id"]:  # o atalho não pode cair em outro programa
+            raise Falha(f"O {_nome_de(d)} não veio para a frente, senhor. Clique nele e peça de novo.")
+        teclas(j_["id"], *_ATALHO_DENTRO[link[1:]])
+        return certo()
+    return clicar_na_tela(fala if l else coisa, j_["app"])
+
+_SO_FALA_DENTRO = {"abrir_dentro", "abrir_na_web", "aguardar"}
+SEM_PERGUNTA |= _SO_FALA_DENTRO
+_DEPOIS_DISSO |= {"abrir_dentro", "abrir_na_web"}
+AJUDA.append(["Uma coisa dentro da outra", ["abra o YouTube do Google", "abra as configurações do Discord", "abra a biblioteca da Steam", "abra o spam do Gmail", "no Spotify, abra as músicas curtidas", "abra o WhatsApp do navegador", "feche o YouTube do navegador"]])
+#@@ entender/comandos_longos.py
+# ---------- comandos longos: "abra o YouTube, feito isso vá para a segunda aba e aumente o volume" ----------
+# A fala pode vir sem vírgula e com qualquer ligação. Ele experimenta os cortes possíveis e fica com o que dá um pedido limpo em cada pedaço.
+# Só assume quando TODOS os pedaços fazem sentido; senão, vale a leitura que já existia.
+_JA_FEITO = r"(?:(?:terminar|acabar|terminou|acabou|parar) de \w+[aei]r|abrir|abriu|abrisse|aberto|aberta|abrindo|terminar|terminou|terminado|acabar|acabou|carregar|carregou|carregado|ficar pronto|ficou pronto|estiver (?:abert[oa]|pront[oa]|carregad[oa])|tiver (?:abert[oa]|pront[oa]|carregad[oa]|aberto isso|feito(?: isso)?|terminado)|fizer(?: isso)?|fechar|fechou|entrar|entrou|chegar(?: la)?|aparecer|apareceu)"
+_ELE_ISSO = r"(?:(?:ele|ela|isso|voce|tudo|o site|a pagina|o programa|o aplicativo|a janela|ja|la) )*"
+_LIGACAO_LONGA = re.compile(
+    r"(?P<l>(?:^|(?<=\s))(?:(?:e|ai|dai|ae|entao|so|mas|logo|ja|assim|tambem|agora) )*"
+    rf"(?:depois (?:disso|diso|de (?:isso|{_JA_FEITO})(?: (?:isso|ele|ela|o site))?|que {_ELE_ISSO}{_JA_FEITO}(?: (?:isso|ele|ela))?)|(?:logo )?apos (?:isso|{_JA_FEITO})|logo (?:depois|apos|em seguida)(?: disso)?|(?:em|na) (?:seguida|sequencia)|(?:tendo |com isso |isso )?feito(?: (?:isso|esse|essa|tudo|essa parte))?|"
+    rf"(?:quando|assim que|logo que|na hora que|so quando|ai quando) {_ELE_ISSO}{_JA_FEITO}(?: (?:isso|ele|ela|tudo|ai|la))?|(?:quando |ao )?(?:terminando|terminar|acabando|acabar|abrindo|ao abrir|ao terminar|ao acabar|carregando)(?: (?:isso|ele|ela|de (?:abrir|carregar)))?|"
+    r"por (?:ultimo|fim)|(?:pra|para) (?:terminar|finalizar|fechar(?= (?!o|a|os|as)\w)|acabar|completar|encerrar(?= (?!o|a|os|as)\w))|no (?:final|fim)(?: de tudo| das contas)?|finalmente|finalizando|"
+    r"(?:ja )?aproveita(?:ndo)?(?: (?:e|que|pra|para|isso|ai))*|alem disso|(?:e )?mais uma coisa|outra coisa|ao mesmo tempo|enquanto isso|nisso|de la|a partir dai|na continuacao|continuando|proximo passo|passo seguinte|seguidamente|posteriormente|mais (?:tarde|pra frente)|"
+    r"(?:em )?(?:segundo|terceiro|quarto|quinto|sexto)(?: lugar| passo)?|(?:o )?passo (?:dois|tres|quatro|cinco|2|3|4|5)|numero (?:dois|tres|quatro|2|3|4)|depois|dai|entao|e ai|ai)"
+    r"(?: (?:voce|vc|tu|ja|ai|e|so|que|tambem|agora|entao|por favor|ele|la|depois|eu quero que voce|quero que voce|quero que|eu quero que))*)(?=\s)")
+_COMECO_LONGO = re.compile(r"^(?:(?:entao|ai|bom|olha|oh|o|ei|e|escuta|faz (?:o seguinte|assim|isso)|faca (?:o seguinte|assim|isso)|e o seguinte|seguinte|presta atencao|vamos la|por favor|(?:eu )?(?:quero|queria|preciso|gostaria)(?: de)? que(?: (?:voce|vc|tu))?(?: (?:faca|fizesse|faz) (?:o seguinte|isso))?|voce (?:pode|podia|poderia|consegue)|pode|sera que (?:voce|da pra)(?: pode| consegue)?|(?:em )?primeir(?:o|amente|a coisa)(?: lugar| passo| de tudo)?|(?:o )?passo (?:um|1)|numero (?:um|1)|comec(?:a|ando|e)(?: (?:por|com))?|alem de(?= (?:se |me )?\w+[aei]r\b)|(?:depois|antes de tudo|logo depois) de(?= (?:voce )?(?:abrir|entrar|acessar|ligar|iniciar|ir)\b)|apos(?= (?:voce )?(?:abrir|entrar|acessar|ligar|iniciar|ir)\b)|antes de (?:tudo|mais nada)|tipo(?: assim)?|assim|vai(?: la)? e) )+(?=\w)")
+_MEIO_VAZIO = {"por", "favor", "voce", "vc", "tu", "ai", "la", "ja", "so", "e", "tambem", "entao", "agora", "depois", "logo", "tipo", "assim", "ne", "ta", "ok", "beleza", "viu", "aqui", "pra", "mim", "dai", "ae", "jarvis", "que", "quero", "eu", "bom", "certo"}
+_VERBO_SEGURO = re.compile(r"(?:v[ae]i?|ir) (?:la |ai |direto |ate )*(?:pr[ao]|para|n[oa]s?|ate|em|ao|a)\b|(?:entr|acess|volt|mud|troc|pass|pul|corr)\w* (?:la |ai )*(?:pr[ao]|para|n[oa]s?|em)\b|(?:abr(?:a|e|ir)|fech(?:a|e|ar)|minimiz(?:a|e|ar)|maximiz(?:a|e|ar)|paus(?:a|e|ar)|aument(?:a|e|ar)|abaix(?:a|e|ar)|diminu(?:a|i|ir)|aguarda|deslig(?:a|ar|ue)|recarreg(?:a|ar|ue)|atualiz(?:a|e|ar)|encerr(?:a|e|ar))\b|(?:toc|coloc|bot)[ae]\b|(?:toque|coloque|poe|liga|ligue|silencia|pesquis[ae]|pesquisar|procur[ae]|clic[ae]|clique|desce|sobe|tira|se (?:minimiz|escond)\w*|da (?:play|pause|um|uma|o))\b")
+_COM_HORA = {"energia", "lembrar", "cronometro", "agendar", "agenda", "avisar_quando", "criar_rotina", "avisar_preco", "avisar_jogos", "clima", "hora", "video", "sem_data"}  # entendem "em 1 hora", "às 19h"
+_SO_TEXTO = _LIVRES_JUNTOS | {"avisar_preco", "avisar_jogos", "sem_data", "programar", "criar_rotina", "roteiro", "avisar_quando", "criar_modo", "escrever_longo", "traduzir", "dizer_isto", "usar_memoria"}
+_NAO_E_LONGO = re.compile(r"\b(?:rotinas?|crie? (?:um |o )?modo|sempre que|toda vez|tod[oa]s? (?:os |as )?(?:dias?|noites?|manhas?)|dizendo|falando que|escrito|historia|significa|diferencas?|quando eu|se eu|se ele|por ?que|porque)\b|^(?:(?:pode )?me (?:avis|lembr|acord|cham)\w*|(?:cri|coloc|bot|faz|faca)\w* (?:um )?lembrete|lembrete|se (?!minimiz|escond|recolh|inscrev)|caso|quando|assim que|sempre|enquanto|ontem|hoje eu|eu (?!quero|preciso|queria|gostaria))")
+_ORDINAL_SO = r"(?:primeir|segund|terceir|quart|quint|sext|setim|oitav|non|decim|ultim)[oa]"
+
+_RECADO_LONGO = re.compile(r"(?:(?:me|voce|pode|por favor|ja|ai) )*(?:mand\w*|envi\w*|fal(?:a|e|ar)|diz|diga|dizer|avis\w*|respond\w*|escrev\w*|digit\w*|anot\w*|lembr\w*|pergunt\w*|traduz\w*|coment\w*|post(?:a|e|ar)) (?!(?:o |a )?(?:som|print|volume)\b).*\b(?:pr[ao]|para|ao?|que|de|isso|assim|ai|mensagem|recado|comprar|dizendo)\b")
+
+_TRADUZ_LONGO = re.compile(r"(?:(?:me|pode|voce|por favor) )*(?:traduz\w*|verte|como (?:se |eu )?(?:diz|fala|digo|falo)|soletr\w*|repit\w*|repete)\b")
+
+def aguardar(segundos=3):
+    """"Abre o Discord, espera 5 segundos e minimiza ele"."""
+    time.sleep(min(120, max(0, segundos)))
+    return {"fala": "", "cartao": None}
+
+def _sem_pausas(texto):
+    """(palavras como ele falou, as mesmas em letras simples, onde houve pausa)."""
+    ps, ns, pausa = [], [], []
+    for p in str(texto).split():
+        limpo = p.strip(" ,.;:!?…\"“”()") if not re.search(r"\w\.\w", p) else p.strip(" ,;:!?…\"“”()").rstrip(".")
+        if limpo:
+            ps.append(limpo)
+            ns.append("eh" if limpo.lower() == "é" else simples(limpo))
+            pausa.append(bool(re.search(r"[,;.!?…:]$", p)))
+        elif pausa:
+            pausa[-1] = True
+    return ps, ns, pausa
+
+def _cortes_longos(ps, ns, pausa):
+    """[(onde começa o pedaço, onde termina o anterior, ligação)]: todos os lugares em que pode começar outro pedido."""
+    linha, onde, n = "", [], len(ns)
+    for p in ns:
+        onde.append(len(linha))
+        linha += p + " "
+    m = _COMECO_LONGO.match(linha)
+    k0 = next((i for i, x in enumerate(onde) if m and x >= m.end()), 0) if m else 0
+    cortes, usados = [(k0, 0, "")], set()
+    def por(k, i, liga):
+        while k < n and ns[k] in ("por", "favor", "voce", "vc", "tu", "ja", "ai", "la", "so", "tambem", "entao", "agora", "e", "que", "tipo", "assim", "eh", "ne", "ta", "depois", "dai") and not (ns[k] == "por" and k + 1 < n and ns[k + 1] != "favor") and not (ns[k] == "ta" and not pausa[k]):
+            k += 1
+        if i > k0 and k < n and k not in usados:
+            usados.add(k)
+            cortes.append((k, i, liga))
+    dentro = set()  # palavras que são só a ligação: "em seguida", "quando terminar"
+    for m in _LIGACAO_LONGA.finditer(linha):
+        i = next((i for i, x in enumerate(onde) if x >= m.start("l")), None)
+        k = next((i for i, x in enumerate(onde) if x >= m.end("l")), None)
+        if i is None or k is None or i <= k0:
+            continue
+        l = m["l"].strip()
+        if re.fullmatch(r"(?:em )?(?:segundo|terceiro|quarto|quinto|sexto)(?: lugar| passo)?", l) and (not (_comeca_algo(ns, k) or "lugar" in l) or ns[i - 1] in ("o", "a", "do", "da", "no", "na", "pro", "ao", "um", "esse", "em", "em o")):
+            continue  # "segundo vídeo" não é o segundo passo
+        if re.fullmatch(r"ai|e ai|dai|ja|agora|entao", l) and (not (_comeca_algo(ns, k) or pausa[i - 1]) or ns[i - 1] in _DE_VERBO and not pausa[i - 1] and not (k < n and ns[k] in _DE_VERBO)):
+            continue  # "abre aí o YouTube"
+        dentro |= set(range(i, k))
+        por(k, i, "depois")
+    for i in range(k0 + 1, n):
+        if i in usados or i in dentro:
+            continue
+        if ns[i] in ("junto", "mais", "juntamente") and i + 2 < n and ns[i + 1] in ("com", "o", "a", "e"):
+            por(i + 1 + (ns[i + 1] in ("com", "e")), i, "e")
+            continue
+        if ns[i] in ("e", "mais", "tambem") or ns[i] == "com" and False:
+            por(i + 1, i, "e")
+        elif pausa[i - 1]:
+            por(i, i, "pausa")
+        elif _VERBO_SEGURO.match(" ".join(ns[i:i + 5]) + " ") and ns[i - 1] not in ("que", "pra", "para", "de", "eu", "nao", "se", "me", "voce", "vc", "pode", "a", "o", "um", "uma", "do", "da", "no", "na", "quero", "e", "como", "ele", "ela", "vai", "ao", "sem", "por", "ate", "em", "dele", "dela", "nele", "nela", "dentro"):
+            por(i, i, "seco")
+    return sorted(cortes)
+
+def _comeca_algo(ns, k):
+    try:
+        return bool(_comeca_pedido(ns, k)[0]) or bool(re.match(rf"(?:(?:pr[ao]|para|n[oa]|a|o|ate) )*(?:{_ORDINAL_SO} (?:aba|guia)|aba (?:numero )?\w+|guia \w+)\b", " ".join(ns[k:k + 6])))
+    except IndexError:
+        return False
+
+def _dono_do_passo(a, antes):
+    """Onde ele ficou depois deste passo."""
+    if not a:
+        return antes
+    nome, x = a[0].__name__, a[1]
+    if nome == "abrir_na_web" and _um_site(simples(str(x[0]))):
+        return "site", _um_site(simples(str(x[0])))
+    if nome in ("abrir", "ir_para_aba", "abrir_site", "abrir_em_nova", "abrir_na_web", "abrir_dentro") and x:
+        return _dono(simples(str(x[0]))) or None
+    if nome == "janela" and x[0] in ("mostrar", "maximizar"):
+        return _dono(simples(str(x[1])))
+    if nome in ("tubo", "video", "tocar_video", "pesquisar_videos", "abrir_video_visto"):
+        return "site", "youtube"
+    if nome == "tocar_spotify":
+        return "programa", "spotify"
+    if nome in ("aba_numero", "chrome_faz", "no_navegador", "pesquisar", "aba_de_antes"):
+        return "navegador", "chrome"
+    if nome == "pesquisar_no_site" and len(x) > 1:
+        return _dono(simples(str(x[1])))
+    return antes
+
+_BUSCA_LONGA = re.compile(r"(?:pesquis\w*|procur\w*|busc(?:a|ar)|busque|digit(?:a|e|ar)|escrev(?:e|a|er)) (?:(?:la|ai) (?=(?:por|pelo|o|a|um|uma|n[oa]) )|nele |nela |por |pelo |pela |sobre |o |a |um |uma |uns |umas )*(?P<x>.{2,80})")
+_TOCA_LONGA = re.compile(r"(?:toc(?:a|ar)|toque|coloc(?:a|ar)|coloque|bot(?:a|e|ar)|poe|ponha|d[ae] play em|reproduz\w*|solt(?:a|e|ar)|rod(?:a|e|ar)) (?:(?:la|ai) (?=(?:o|a|um|uma|pra|para|n[oa]) )|nele |pra tocar |para tocar |pra rodar |para rodar |pra passar |pra mim |uma? |o |a |as |os )*(?P<m>musicas? |playlist |som |video |clipe |album )?(?:d[oae]s? )?(?P<x>.{2,60})")
+
+def _passo_longo(p, liga, antes, alvos, verbo, dono):
+    """O que um pedaço quer dizer, sabendo o que veio antes dele. Pode devolver uma lista (\"minimiza os dois\")."""
+    n = _sem_ponta(re.sub(r"^(?:(?:e|ai|entao|por favor|voce|ja|depois|tambem|so|agora|tu|me) )+(?=\w)", "", _liso(p)))
+    if not n:
+        return None
+    m = re.match(r"\w+ndo (?=\w)", n)
+    if m and m[0].strip() in _DE_VERBO:  # "começa abrindo o Discord"
+        n = _DE_VERBO[m[0].strip()] + n[m.end() - 1:]
+        p = re.sub(r"^\W*\w+ndo\b", _DE_VERBO[m[0].strip()], p.strip(), flags=re.I)
+    perto = antes[0].__name__ if antes else ""
+    if perto in _PROCURA_JUNTOS and not _comeca_algo(n.split(), 0):
+        return None  # "arroz e feijão": ainda é a pesquisa
+    m = re.fullmatch(r"aguarda (?:(?:ele|ela|isso|o site|a pagina|tudo) )?(?:(?P<q>\w+)(?P<m> e meio)? (?P<u>segund\w+|minut\w+)|(?:carregar|abrir|terminar|acabar|aparecer|um (?:pouco|pouquinho|instante|momento)))(?: (?:ai|so))*", n)
+    if m:
+        q = int(re.sub(r"\D", "", simples(numeros_em_digitos(m["q"]))) or {"um": 1, "uma": 1, "uns": 3}.get(m["q"], 0)) if m["q"] else 3
+        s = q * (60 if m["u"] and m["u"].startswith("min") else 1)
+        return (aguardar, (s,)) if 0 < s <= 120 else None
+    if _RECADO_LONGO.match(n):  # "fala pra Ana que já cheguei"
+        a = entender(p)
+        if a and a[0].__name__ in _SO_TEXTO | {"passar_celular"}:
+            return a
+    # abas: "vai pra segunda aba", "pula pra última", "a terceira guia"
+    resto = re.sub(rf"^(?:{_ABRE_DENTRO} )?{_ENTRE_DENTRO}", "", n + " ").strip()
+    i = _na_aba_do_navegador(re.sub(r" (?:(?:la |ali )?em cima|(?:la |ali )?do lado)$| (?:d[oe]|n[oa]) (?:chrome|navegador|google|youtube)$", "", resto))
+    if i:
+        return aba_numero, (i,)
+    if perto in ("aba_numero", "atualizar_pagina", "no_navegador", "fechar_aba", "aba_de_antes", "abrir_em_nova") or re.match(r"(?:v[ae]i?|volt|pul|mud|pass|troc)\w* (?:la )?(?:pr[ao]|para a) ", n) or perto == "chrome_faz" and antes[1][0] in ("fechar", "duplicar"):
+        m = re.fullmatch(rf"(?:{_ABRE_DENTRO} )?{_ENTRE_DENTRO}(?P<o>{_ORDINAL_SO})", n)
+        if m:
+            return aba_numero, (_na_aba_do_navegador(m["o"][:-1] + "a aba"),)
+    m = re.fullmatch(rf"(?:{_ABRE_DENTRO} )?{_ENTRE_DENTRO}(?:(?:uma )?(?:aba|guia) )?(?:(?:pr[ao]|para [oa]|a|d[ao]) )?(?:(?P<d>direita|frente|proxima|seguinte|do lado)|(?P<e>esquerda|anterior|de antes|tras))(?: (?:aba|guia))?", n)
+    if m and re.search(r"\b(?:aba|guia)\b", n):
+        return entender("próxima aba" if m["d"] else "aba anterior")
+    m = re.fullmatch(r"(?P<v>volt\w*|retroced\w*|avanc\w*|pul\w*|pass\w*|and\w*) (?:(?:mais )?(?P<q>uma|duas|tres|quatro|[1-9]) (?:abas?|guias?)|(?:aba|guia))(?: (?:pra |para )?(?P<l>tras|frente|direita|esquerda|a direita|a esquerda))?", n)
+    if m:
+        q = {"uma": 1, "duas": 2, "tres": 3, "quatro": 4}.get(m["q"] or "uma") or int(m["q"])
+        atras = re.match(r"volt|retroced", m["v"]) if not m["l"] else re.search(r"tras|esquerda", m["l"])
+        a = entender("aba anterior" if atras else "próxima aba")
+        return [a] * q if a else None
+    if re.fullmatch(r"(?:abr\w*|lig\w*|inici\w*)(?: (?:el[ea]|de novo|novamente|outra vez|tudo))+", n) and perto in ("fechar_programa", "fechar_navegador") and antes[1]:
+        return entender(f"abre o {antes[1][0]}")  # "fecha o Chrome e abre de novo"
+    if dono and dono[0] == "site" and perto in ("abrir", "abrir_na_web", "ir_para_aba", "abrir_dentro", "tubo", "aguardar") and re.fullmatch(r"(?:fech|encerr)\w*(?: (?:el[ea]|isso|o site|a aba|essa aba))?", n):
+        return fechar_aba, (_nome_de(dono[1]),)
+    if perto in ("video", "tocar_video", "abrir_video_visto", "tubo") and re.fullmatch(r"(?:paus(?:a|e|ar)|(?:da |faz )?(?:um )?pause|par(?:a|e|ar))(?: (?:ele|o video|ai))*", n) and not (perto == "tubo" and antes[1][0] == "pagina"):
+        return video, ("pausar",)
+    # "minimiza os dois"
+    m = re.fullmatch(r"(?P<v>(?:minimiz|maximiz|fech|encerr)\w*) (?:el[ea]s(?: (?:dois|duas|tres|todos|todas))?|(?:os|as) (?P<q>dois|duas|tres)|amb[oa]s|tod[oa]s el[ea]s)(?: (?:programas|aplicativos|juntos|tambem))*", n)
+    if m and len(alvos) > 1:
+        quais = alvos[-({"tres": 3}.get(m["q"] or "", 2)):]
+        l = [entender(f"{m['v']} o {x}") for x in quais]
+        return [x for x in l if x] if all(l) else None
+    m = re.fullmatch(r"(?:abr\w*|cri\w*|faz|coloc\w*|bot\w*) (?:mais )?(?P<q>duas|tres|quatro|cinco|[2-5]) (?:abas|guias)(?: (?:novas|em branco|vazias|no chrome|do chrome|no navegador))*", n)
+    if m:
+        return [(no_navegador, ("nova",))] * (int(m["q"]) if m["q"].isdigit() else {"duas": 2, "tres": 3, "quatro": 4, "cinco": 5}[m["q"]])
+    if re.fullmatch(r"volt(?:a|e|ar)(?: (?:uma? (?:pagina|vez)|pra tras|para tras|de novo|la|pra onde (?:eu )?(?:tava|estava)))*", n) and dono and dono[0] in ("site", "navegador"):
+        return (aba_de_antes, ()) if perto in ("chrome_faz", "aba_numero", "ir_para_aba", "abrir_em_nova") else (no_navegador, ("voltar",))
+    # "abre Discord Spotify e Steam", "abre o Word Excel": nomes um atrás do outro
+    m = re.fullmatch(rf"(?P<v>abr\w*|fech\w*|minimiz\w*) (?P<x>(?:\w+ ){{1,7}}\w+)", n)
+    if m and not eh_programa(m["x"]) and not _dono(m["x"]):
+        ws, nomes_, k = [w for w in m["x"].split() if w not in ("o", "a", "os", "as", "e", "mais", "com", "junto", "tambem")], [], 0
+        while k < len(ws):
+            t = next((t for t in (3, 2, 1) if k + t <= len(ws) and (" ".join(ws[k:k + t]) in _CONHECIDOS or " ".join(ws[k:k + t]) in SITES or any(x == " ".join(ws[k:k + t]) for x in APPS))), 0)
+            if not t:
+                break
+            nomes_.append(" ".join(ws[k:k + t]))
+            k += t
+        if k == len(ws) and len(nomes_) > 1:
+            l = [entender(f"{m['v']} o {_original(p, x) or x}") for x in nomes_]
+            if all(l):
+                return l
+    # "dentro dele abre o YouTube", "abre as configurações dele"
+    if dono:
+        k = re.match(r"(?:(?:la |ai )?(?:de )?dentro (?:del[ea]|disso|dess[ea]|de la)|n?el[ea]|la dentro|ai dentro|la) (?=\w)", n) or re.search(r" (?:(?:la |ai )?(?:de )?dentro (?:del[ea]|disso)|n?el[ea]|del[ea]|la dentro|ai dentro)$", n)
+        if k and re.match(rf"{_ABRE_DENTRO} ", (n[:k.start()] + n[k.end():]).strip()):
+            q = (n[:k.start()] + n[k.end():]).strip()
+            a = rotear_dentro(q, dono) or (rotear_dentro(q + " do " + dono[1]) if dono[0] in ("google", "navegador") or dono[1] == "google" else None)
+            if a:
+                return a
+            if len(q.split()) > 1 and dono[0] in ("google", "navegador"):
+                return entender(q)
+    # dentro de onde ele está
+    if dono:
+        a = rotear_dentro(p, dono)
+        if a and a[0] in (abrir_dentro, tubo, chrome_faz) and not (re.search(r"\b(?:windows|pc|computador)\b", n)):
+            return a
+    a = rotear_dentro(p)
+    if a:
+        return a
+    m = re.fullmatch(rf"{_ABRE_DENTRO} (?:o |a |os |as )?(?P<x>[\w ]{{3,30}}?) d[oe] (?:meu )?(?:pc|computador|windows)", n)
+    if m and eh_programa(m["x"]):
+        return entender(f"abre {m['x']}")  # "o painel de controle do PC"
+    # "entra lá no Google": só o nome de quem eu conheço
+    m = re.fullmatch(rf"{_ABRE_DENTRO} {_ENTRE_DENTRO}(?P<x>[\w .-]{{2,24}})", n)
+    if m and re.match(r"entr|acess|v[ae]i?\b|ir\b|chama|puxa|abr|lig|bot|coloc|inici|mostr|carreg", n) and _dono(m["x"]) and _dono(m["x"])[0] != "windows" and not _na_aba_do_navegador(m["x"]):
+        y = m["x"]
+        if _dono(y)[0] in ("google", "navegador"):
+            return abrir, ("Google" if _dono(y)[0] == "google" else "Chrome", False)
+        if eh_programa(y) or _um_site(y):
+            return abrir, (_original(p, y) or y, False)
+    onde = dono[1] if dono else ""
+    m = _BUSCA_LONGA.fullmatch(n)
+    if m and onde and not re.search(r"\w\.\w", p) and not re.search(r"\b(?:ness[ae]|nest[ae]|aqui|pdfs?|arquivos?|documentos?|pastas?|historico|favoritos|downloads?)\b", m["x"]) and not (re.search(r" (?:dentro d[oa]|n[oa]|pel[oa]) (?:site d[oa] )?([\w ]{2,20})$", n) and _dono(re.search(r" (?:dentro d[oa]|n[oa]|pel[oa]) (?:site d[oa] )?([\w ]{2,20})$", n)[1])) and not re.search(r" (?:n[oa]|pel[oa]) (?:google|youtube|internet|site|web|chrome|navegador|pc|computador|\w+flix|amazon|shopee|spotify)\b", n) and (not re.match(r"digit|escrev", n) or dono[0] in ("site", "navegador") and re.match(r"pesquis|procur|busc|digit", n)):
+        x = _original(p, m["x"]) or m["x"]
+        x = re.sub(r"^(?:o|a) (?=que\b|qual\b)", "", x)
+        if re.match(r"que\b", _liso(x)) and re.search(r"\bo que\b", n):
+            x = "o " + x
+        if onde == "youtube":
+            return pesquisar_videos, (x,)
+        if onde in ("chrome", "google"):
+            return entender(f"pesquisa {x} no Google")
+        if dono[0] == "site" and qual_site(onde, exato=True) in _LOJAS_E_SITES:
+            return pesquisar_no_site, (x, qual_site(onde, exato=True))
+        if dono[0] == "site" or onde in ("spotify", "steam"):
+            b = entender(f"pesquisa {x} no {_nome_de(onde)}")
+            if b and b[0] is not pesquisar:
+                return b
+    m = _TOCA_LONGA.fullmatch(n)
+    if m and onde in ("spotify", "youtube") and not re.search(r"\b(?:volume|tela|legenda|velocidade|aba|guia|som em|mudo|pausa|play|brilho|modo|spotify|youtube|lado|esquerda|direita)\b|^\d|^em ", m["x"]) and (re.match(r"toc|toqu|reproduz|rod|solt|d[ae] play", n) or m["m"] or re.search(r"\b(?:pra|para) (?:tocar|rodar|passar) ", n)):
+        x = _original(p, m["x"]) or m["x"]
+        if re.fullmatch(r"(?:musica|musicas|som|alguma coisa|qualquer (?:uma|coisa|musica)|ai|isso|ele|ela|el[ea]s)", m["x"]):
+            return entender("dá play na música") if onde == "spotify" else entender("dá play no vídeo")
+        return (tocar_spotify if onde == "spotify" else tocar_video), (x,)
+    # o resultado do que acabou de pesquisar
+    m = re.fullmatch(rf"(?:{_ABRE_DENTRO}|toc\w*|toque|assist\w*|d[ae] play(?: em)?|escolh\w*) {_ENTRE_DENTRO}(?P<o>{_ORDINAL_SO})(?: (?:video|resultado|link|item|site|produto|musica|opcao|que (?:aparecer|tiver|vier|aparece)|d[ao] lista|da pesquisa|que achar))*", n)
+    if m and onde == "youtube" and re.search(r"\bvideo\b", n) and perto in ("abrir", "ir_para_aba", "tubo", "aguardar", "abrir_na_web"):
+        return abrir_video_visto, (next(v for q, v in sorted(_VEZ_VIDEO.items(), key=lambda i: -len(i[0])) if m["o"].startswith(q)),)
+    if m and perto in ("pesquisar_videos", "pesquisar_no_site", "pesquisar", "pesquisar_fontes", "tocar_video"):
+        k = next(v for q, v in sorted(_VEZ_VIDEO.items(), key=lambda i: -len(i[0])) if m["o"].startswith(q))
+        return (abrir_video_visto, (k,)) if perto in ("pesquisar_videos", "tocar_video") else (abrir_item, (k,)) if perto == "pesquisar_no_site" else entender(f"abre o {m['o']} resultado")
+    if re.match(r"(?:clic|cliq|apert|toqu|toca n)", n):
+        a = entender(p)
+        if a and a[0] in (clicar_na_tela, clicar_no_video, apertar_tecla, abrir_video_visto, clicar_com_cuidado):
+            return a
+    if re.fullmatch(r"(?:cola|cole|colar|da (?:um )?(?:ctrl|control) v)(?: (?:ai|la|aqui|ele|isso|nele|nela|a imagem|o print))*", n):
+        return entender("cola")
+    if re.fullmatch(r"(?:coloc|coloqu|bot|poe|ponh|deix)\w* (?:el[ea]s )?(?:(?:um|uma|cada um|os dois|as duas) )?(?:do |no |de um )?lado (?:do outro|a lado|da outra|e o outro do outro)|(?:lado a lado)", re.sub(r" (?:um|uma) (?=do lado)", " ", n)) and len(alvos) > 1:
+        return entender(f"coloca o {alvos[-2]} na esquerda e o {alvos[-1]} na direita")
+    if re.fullmatch(r"(?:recarreg|atualiz)\w*(?: (?:ela|ele|a pagina|essa aba|a aba|tudo))?", n) and dono and dono[0] in ("site", "navegador"):
+        return atualizar_pagina, ()
+    if perto in ("aba_numero", "ir_para_aba", "aba_de_antes", "no_navegador") and re.fullmatch(r"(?:fech|encerr)\w*(?: (?:ela|essa|essa aba|a aba|ele|isso))?", n):
+        return fechar_aba, ()
+    if re.fullmatch(r"(?:coloc|coloqu|bot|poe|ponh|deix)\w* (?:el[ea] |isso |o site |o video )?(?:em|na) tela (?:cheia|inteira|toda)|tela cheia", n) and dono and dono[0] in ("site", "navegador"):
+        return tela_cheia, (True,)
+    tipo = "herda" if re.match(r"(?:tambem )?(?:o|a|os|as) \w", n) else _comeca_pedido(n.split(), 0)[0] or "verbo"
+    if tipo == "herda":
+        y = re.sub(r"^(?:tambem )?(?:o|a|os|as) (?:aba d[oae] |pasta (?:d[oae]s? )?)?", "", n)
+        if re.match(r"(?:o|a) aba d[oae] ", n):
+            return entender("vai pra " + p)
+        if verbo and re.match(_ABRE_DENTRO + "$", verbo) and _um_site(y):
+            return abrir, (_nome_de(_um_site(y)) if _um_site(y) in SITES and _um_site(y) not in _NA_WEB else _original(p, y) or y, False)
+        if verbo and eh_programa(y):
+            return entender(f"{verbo} {p}")
+    elif tipo != "verbo" and verbo and not _comeca_pedido(n.split(), 0)[0] and eh_programa(n):
+        return entender(f"{verbo} o {p}")
+    alvo = alvos[-1] if alvos else ""
+    if not alvo and re.fullmatch(r"(?:pode )?(?:fech|encerr|abaix|diminu|aument|minimiz)\w*", n) and not antes:
+        return None
+    if alvo and re.fullmatch(r"(?:minimiz|maximiz|fech|encerr)\w*(?: (?:el[ea]|isso|ess[ea]|a janela(?: dele| dela)?|o programa))?(?: (?:tambem|ai))*", n):
+        a = entender(f"{n.split()[0]} o {alvo}")
+        if a and sujeira(a) == 0:
+            return a
+    return _entender_passo(p, tipo, antes, alvo, verbo)
+
+def _engoliu(a, cortes_dentro):
+    """Uma pesquisa ou o nome de uma música que levou junto o pedido seguinte: "lofi e clica no primeiro vídeo"."""
+    return bool(cortes_dentro)
+
+def _nota_do_passo(a, p):
+    """0: limpo. 9: não serve."""
+    if a is None:
+        return 9
+    if isinstance(a, list):
+        return 0
+    nome = a[0].__name__
+    if nome in ("varios", "fazer_tudo", "seguir_conversa", "ver_tela", "wiki", "pedir_ia", "conversa", "pesquisar_fontes", "mostrar_abas") and not (nome == "varios" and all(_nota_do_passo(x, "") == 0 for x in a[1][0])):
+        return 9 if nome in ("seguir_conversa", "conversa", "mostrar_abas") else 4
+    if nome == "abrir_dentro" or nome == "abrir" and p and str(a[1][0]).startswith("configurações") and rotear_dentro(p) == a:
+        return 0  # veio da lista de lugares que eu conheço: "a lixeira do Drive", "os temas do Windows"
+    if nome in ("abrir", "fechar_programa", "janela") and not _alvo_conhecido(a):
+        return 6
+    if nome in ("abrir", "abrir_na_web") and eh_programa(str(a[1][0])) and len(str(a[1][0]).split()) < 4:
+        return 0
+    if nome == "clicar_na_tela":
+        return .6
+    return sujeira(a) + (3 if quebrado(a, p) else 0)
+
+def _melhor_divisao(texto):
+    """A divisão mais limpa da fala: (nota, passos)."""
+    ps, ns, pausa = _sem_pausas(texto)
+    if not 4 <= len(ps) <= 60:
+        return None
+    cortes = _cortes_longos(ps, ns, pausa)
+    if not 2 <= len(cortes) <= 14:
+        return None
+    comeca = [_comeca_algo(ns, c[0]) for c in cortes]
+    if re.fullmatch(r"(?:la )?(?:(?:de )?dentro )?(?:d[oa]|n[oa]|em|pel[oa]) .+", " ".join(ns[cortes[0][0]:cortes[1][1]])) and _dono(re.sub(r"^(?:la )?(?:(?:de )?dentro )?\w+ ", "", " ".join(ns[cortes[0][0]:cortes[1][1]]))):
+        del cortes[1], comeca[1]  # "no Discord, abre as configurações"
+    primeiro = " ".join(ns[cortes[0][0]:cortes[1][1]]) if len(cortes) > 1 else ""
+    if not primeiro or re.search(r"\bnao\b", primeiro) or not (_primeiro_vale(ns, cortes[0][0], primeiro) or re.match(rf"(?:(?:la )?(?:(?:de )?dentro )?(?:d[oa]|n[oa]|em|pel[oa]) .+ {_ABRE_DENTRO}\b|comec\w* |\w+ndo |(?:a |o )?(?:{_ORDINAL_SO}) (?:aba|guia)|aguarda )", primeiro)):
+        return None  # "não preciso mais da calculadora, pode fechar": o começo é só um comentário
+    vistos, conta = {}, [0]
+    def pedaco(i, j):
+        fim = cortes[j][1] if j < len(cortes) else len(ps)
+        return " ".join(ps[cortes[i][0]:fim])
+    def andar(i, passos, alvos, verbo, dono):
+        if i >= len(cortes):
+            return 0, []
+        antes = passos[-1] if passos else None
+        chave = (i, str(antes and (antes[0].__name__, antes[1])), tuple(alvos[-3:]), verbo, dono)
+        if chave in vistos:
+            return vistos[chave]
+        melhor = (99, None)
+        for j in range(i + 1, min(len(cortes), i + 5) + 1):
+            p = pedaco(i, j)
+            if not p:
+                continue
+            conta[0] += 1
+            if conta[0] > 90:
+                break
+            try:
+                a = _passo_longo(p, cortes[i][2], antes, alvos, verbo, dono)
+            except Falha:
+                a = None
+            nota = _nota_do_passo(a, p)
+            if nota < 9 and _MARCADO.search(_liso(p)) and (isinstance(a, list) or a[0].__name__ not in _COM_HORA):
+                continue  # "abre o YouTube às 19h": tem hora marcada, não é para agora
+            livre = _TRADUZ_LONGO.match(_liso(p)) or a and not isinstance(a, list) and a[0].__name__ in _SO_TEXTO or _RECADO_LONGO.match(_liso(p)) and not (a and not isinstance(a, list) and a[0] is passar_celular)
+            if livre and j < len(cortes):
+                continue  # recado, nota, lembrete: o texto vai até o fim
+            if nota < 9 and j > i + 1:  # passou por cima de um lugar em que dava para cortar
+                nota += sum(.4 if not comeca[k] else 3 if cortes[k][2] == "depois" else 1.6 for k in range(i + 1, min(j, len(cortes))))
+            if nota >= 9:
+                continue
+            novos = a if isinstance(a, list) else list(a[1][0]) if a[0].__name__ == "varios" else [a]
+            alvos2 = list(alvos)
+            for x in novos:
+                y = _alvo_do_passo(x) or (str(x[1][0]) if x[0] in (abrir_dentro, abrir_na_web) else "")
+                if y and x[0].__name__ not in ("janela", "fechar_programa", "volume_app"):
+                    alvos2.append(y)
+            m = re.match(r"(?:(?:se|me|voce|pode|por favor|ja) )*(\w+)", _liso(p))
+            v2 = m[1] if m and (m[1] in _DE_VERBO or m[1] in _VERBO_MAIS) else verbo
+            r = andar(j, passos + novos, alvos2, v2, _dono_do_passo(novos[-1], dono))
+            if r[1] is not None and nota + r[0] < melhor[0] - 1e-9:
+                melhor = (nota + r[0], novos + r[1])
+        vistos[chave] = melhor
+        return melhor
+    nota, passos = andar(0, [], [], "", None)
+    return (nota, passos, len(cortes)) if passos else None
+
+def _juntar_dentro(passos):
+    """Abrir o Discord e depois as configurações dele: o segundo já abre o programa."""
+    l = []
+    for i, a in enumerate(passos):
+        b = passos[i + 1] if i + 1 < len(passos) else None
+        if b and a[0] is imprimir_tela and b[0] is passar_celular and b[1][0] == "arquivo":
+            continue  # "tira um print e manda pro celular"
+        if i and a[0] is passar_celular and a[1][0] == "arquivo" and passos[i - 1][0] is imprimir_tela:
+            a = (passar_celular, ("print",))
+        if b and b[0] is pesquisar and (a[0] is abrir or a[0] is janela and a[1][0] == "mostrar") and (_dono(simples(str(a[1][-1] if a[0] is janela else a[1][0]))) or ("",))[0] in ("google", "navegador"):
+            continue  # "abre o Google e pesquisa X"
+        if b and a[0] in (abrir, ir_para_aba, abrir_na_web) and a[1]:
+            d = _dono(simples(str(a[1][0])))
+            if d and (b[0] is abrir_dentro and _dono(simples(str(b[1][0]))) == d or b[0] is tubo and b[1][0] == "pagina" and d[1] == "youtube" or b[0] is chrome_faz and b[1][0] == "pagina" and d[0] == "navegador"
+                      or b[0] is pesquisar_no_site and len(b[1]) > 1 and (_dono(simples(str(b[1][1]))) or ("", ""))[1] == d[1] or b[0] is whatsapp_conversa and d[1] == "whatsapp"):
+                continue
+            if i and a[0] is abrir and d and d[0] == "navegador" and passos[i - 1][0] is chrome_faz:
+                continue
+        l.append(a)
+    return l
+
+def _ordem_invertida(texto):
+    """"Antes de minimizar o Discord, abre a Steam", "vai pra segunda aba depois de abrir o YouTube": quem acontece primeiro vem primeiro."""
+    n = _liso(texto)
+    return bool(re.match(r"(?:jarvis )?(?:antes de|(?:depois de|apos)(?! (?:voce )?(?:abrir|entrar|acessar|ligar|iniciar|ir)\b)) (?:se |me )?\w+[aei]r\b", n) or re.search(r"\b(?:antes|depois) de (?:se |me |voce )?(?!abrir(?: |$)(?:isso|ele|ela|o site)?$)\w{2,}[aei]r (?!isso|ele\b|ela\b)\w", n))
+
+_LONGO_DE_AGORA = {}
+
+def comando_longo(texto):
+    """Dois ou mais pedidos em uma fala, quando todos ficam limpos; ou None."""
+    if getattr(_LENDO, "junto", False) or getattr(_LENDO, "sim", False) or not texto or len(str(texto)) > 420:
+        return None
+    chave = (str(texto), int(time.time() // 4), RESULTADOS["quando"], MAOS["n"] if maos_abertas() else 0)
+    if chave in _LONGO_DE_AGORA:
+        return _LONGO_DE_AGORA[chave]
+    r = None
+    try:
+        r = _comando_longo(sem_subjuntivo(ouvir_melhor(texto)))
+    except Falha:
+        r = None
+    except Exception as e:  # esta camada só ajuda: um erro nela não pode tirar o que já funcionava
+        print("Comando longo:", repr(e)[:160])
+    if len(_LONGO_DE_AGORA) > 40:
+        _LONGO_DE_AGORA.clear()
+    _LONGO_DE_AGORA[chave] = r
+    return r
+
+def _comando_longo(texto):
+    n = re.sub(r"^jarvis ", "", _liso(texto))
+    sem_comeco = _COMECO_LONGO.sub("", n + " ").strip()
+    if len(n.split()) < 4 or _NAO_E_LONGO.search(sem_comeco) or _COM_CERTEZA_CONVERSA.search(sem_comeco) or _ordem_invertida(sem_comeco):
+        return None
+    if _NAO_E_ORDEM.search(sem_comeco) and not re.match(r"se (?:minimiz|escond|recolh)|(?:v[ae]i?|abr\w*|fech\w*) ", sem_comeco) or _nome_inteiro((varios, ()), texto) != (varios, ()):
+        return None
+    if re.search(r"\b(?:continu\w*|segu(?:e|ir)|siga|fic\w*|mant\w*)(?: (?:ai|so|me|o|chamado|ainda|la))* (?:ouvindo|escutando|de ouvido|atent[oa]|ligad[oa]|ativ[oa]|esperando)\b", n):
+        return None  # "some da tela e continua ouvindo" é um pedido só
+    if not re.search(r"\b(?:depois|seguida|entao|ultimo|fim|sequencia|feito|quando|dai)\b", n):
+        inteira = frase_inteira(texto)
+        if inteira and inteira[0] in (pdf, arquivos):
+            return None  # "acha a prova e resume"
+    d = _melhor_divisao(re.sub(r"^\s*(?:(?:ei|ok|ô|o|oi|ó|oh|e aí)[\s,]+)?jarvis\b[\s,.!?]*", "", texto.strip(), flags=re.I))
+    if not d or d[0] >= 3 or len(d[1]) < 2:
+        return None
+    nota, passos = d[0], d[1]
+    if nota > 1.3:  # sobrou dúvida: só vale se a leitura antiga também não ficou limpa
+        velho = pedidos_juntos(texto)
+        l = velho[1][0] if velho and velho[0] in (varios, fazer_tudo) else [velho] if velho else []
+        if l and len(l) >= len(passos) and all(_nota_do_passo(x, "") <= 1 for x in l):
+            return velho
+    for i, (f, args) in enumerate(passos[:-1]):  # "pesquisa lofi no YouTube e coloca em tela cheia": já é para tocar
+        if f is pesquisar_videos and passos[i + 1][0].__name__ in _MEXE_NO_VIDEO:
+            passos[i] = (tocar_video, args)
+    a = juntar_pedidos((varios, (_juntar_dentro(passos),)))
+    if a[0] is varios and len(a[1][0]) == 1:
+        a = a[1][0][0]
+    if a[0] is not varios:
+        return a
+    return (fazer_tudo, a[1]) if any(f in FLUXOS for f, _ in a[1][0]) else a
+
+AJUDA.append(["Comandos longos", ["abra o YouTube, depois vá para a segunda aba", "abra o Discord, espere 5 segundos e minimize ele", "primeiro abra o Spotify, depois toque Queen e por último abaixe o volume", "abra o Gmail e vá no spam", "abra o Word e o Excel e coloque um do lado do outro"]])
+#@@ windows/somar_volume.py
+# ---------- "aumenta o volume em 10" soma 10; "aumenta o volume para 10" deixa em 10 ----------
+_SOBE_VOL = r"(?:aument|sob[ea]|subi|sub[ai]|levant|elev|acrescent|adicion)\w*"
+_DESCE_VOL = r"(?:abaix|baix|diminu|reduz|desc[ea]|desci|tir[ae]\b)\w*"
+_QUANTO_VOL = r"(?:em |mais |menos |uns |umas |so |mais uns |so mais |por )*(?P<x>\d{1,3})(?: ?%| ?por ?cento| pontos?| porcento)?"
+_VOL_GERAL = r"(?:(?:o |a |no |do |de |ao )?(?:volume|som|audio|volumizinho)(?: geral)?(?: d[oe] (?:meu )?(?:pc|computador|windows|sistema|note|notebook|aparelho))?)"
+_VOL_MUSICA = r"(?:(?:o |a |no |na |da |do )?(?:(?:volume|som) )?(?:d[ae]ssa |da |a |essa )?(?:musica|musiquinha))"
+
+def rotear_soma_volume(texto):
+    """Só quando ele diz quanto quer subir ou descer. "Para", "pra" e "até" continuam sendo o valor final."""
+    n = numeros_em_digitos(re.sub(r"(?i)\s*(?:%|\bpor\s?cento\b)", " %", str(texto))).replace("%", " por cento")
+    n = re.sub(r"(?: (?:por favor|pra mim|para mim|ai|agora|senhor|jarvis|ta|viu|so|mais))+$", "", _pedido_liso(n))
+    if not re.search(r"\d", n) or len(n.split()) > 16:
+        return None
+    m = re.fullmatch(rf"(?:(?P<s>{_SOBE_VOL})|{_DESCE_VOL}) (?:mais |um pouco |ai )*(?:(?P<g>{_VOL_GERAL})|(?P<m>{_VOL_MUSICA}))(?: ai)? {_QUANTO_VOL}", n) \
+        or re.fullmatch(rf"(?:(?P<s>{_SOBE_VOL})|{_DESCE_VOL}) {_QUANTO_VOL} (?:(?P<g>{_VOL_GERAL})|(?P<m>{_VOL_MUSICA}))", n)
+    if m:
+        sobe = bool(m["s"])
+    else:
+        m = re.fullmatch(rf"(?:(?:coloc|coloqu|bot|poe|ponh|d[ae]|quero)\w* )?(?P<q>mais|menos) (?P<x>\d{{1,3}})(?: por cento| pontos?)? (?:(?P<g>{_VOL_GERAL})|(?P<m>{_VOL_MUSICA}))", n)
+        if m:
+            sobe = m["q"] == "mais"
+        else:  # "aumenta em 10": vale para o que ele acabou de mexer
+            m = re.fullmatch(rf"(?:agora |e |entao )*(?:(?P<s>{_SOBE_VOL})|{_DESCE_VOL}) (?:mais )?(?:em |uns |mais )(?P<x>\d{{1,3}})(?: por cento| pontos?)?", n)
+            if not m:
+                return None
+            sobe, antes = bool(m["s"]), SESSAO.get("ultima")
+            nome = antes[0].__name__ if antes and time.time() - antes[2] < 180 else ""
+            if not 0 < int(m["x"]) <= 100 or nome in ("brilho", "minha_voz", "volume_jogo"):
+                return None
+            modo = "mais" if sobe else "menos"
+            return (volume_app, (antes[1][0], modo, int(m["x"]))) if nome == "volume_app" else (volume_musica, (modo, int(m["x"]))) if nome == "volume_musica" else (volume, (modo, int(m["x"])))
+    if not 0 < int(m["x"]) <= 100:
+        return None
+    return volume_musica if m["m"] else volume, ("mais" if sobe else "menos", int(m["x"]))
+
+#@@ rotinas/marcar_para_depois.py
+# ---------- "abre o YouTube às 20h", "daqui a 10 minutos fecha o Discord": fica marcado, não acontece agora ----------
+_NUM_H = r"(?:\d{1,2}|uma|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte(?: e (?:uma|duas|tres))?)"
+_NUM_Q = r"(?:\d{1,3}|uma?|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|quinze|vinte(?: e cinco)?|trinta|quarenta(?: e cinco)?|cinquenta|noventa|meia)"
+_VALE_H = {"uma": 1, "um": 1, "duas": 2, "dois": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10, "onze": 11, "doze": 12, "treze": 13, "quatorze": 14, "catorze": 14, "quinze": 15, "dezesseis": 16,
+           "dezessete": 17, "dezoito": 18, "dezenove": 19, "vinte": 20, "vinte e uma": 21, "vinte e duas": 22, "vinte e tres": 23, "vinte e cinco": 25, "trinta": 30, "quarenta": 40, "quarenta e cinco": 45, "cinquenta": 50, "noventa": 90, "meia": .5}
+_DIA_M = r"(?:hoje|depois de amanha|amanha|(?:(?:na|no|nesta|neste|esta|este|proxima|proximo) )*(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira| feira)?|(?:no )?dia \d{1,2}(?: de (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|/\d{1,2})?)"
+_PARTE_M = r"(?:,? (?:da|de|a|pela) (?:manha|tarde|noite|madrugada)|,? hoje de (?:manha|tarde|noite)| hoje)"
+_RELOGIO = (rf"(?P<h>{_NUM_H})(?:(?P<sinal>[:h])(?P<min>\d{{2}})?(?:min)?\b)?(?P<horas> ?(?:horas?|hrs?)\b)?(?: e (?P<e>meia|\d{{1,2}}|dez|quinze|vinte(?: e cinco)?|trinta|quarenta(?: e cinco)?|cinquenta)\b(?: minutos)?)?")
+_A_HORA = re.compile(rf"\b(?P<dia>{_DIA_M},? )?(?:(?:so )?(?P<liga>as|a partir das|pelas|la pelas|umas|(?:la )?por volta das|perto das|mais ou menos (?:as|umas)|la pras|pras|para as|quando (?:der(?:em)?|for(?:em)?|bater(?:em)?|chegar(?:em)?)(?: as)?|assim que (?:der(?:em)?|for(?:em)?|bater(?:em)?)(?: as)?|a(?= (?:uma|1)\b)) {_RELOGIO}|(?P<meio>(?:ao |a |quando (?:der|for|bater) )?(?:meio[- ]dia|meia[- ]noite)(?: e meia)?))(?: em ponto| certinho| exatas)?(?P<parte>{_PARTE_M})?(?: em ponto)?(?P<dia2>,? (?:de |d[ao] )?{_DIA_M})?\b")
+_DAQUI_A = re.compile(rf"\b(?P<liga>daqui(?: a| ha| uns| umas)?(?: uns| umas| mais ou menos| cerca de)?|dentro de(?: uns| umas)?|em|depois de|apos|passad[oa]s) (?P<q>{_NUM_Q}) ?(?P<u>segundos?|seg|minutinhos?|minutos?|mins?|horas?|horinhas?|h)\b(?: e (?P<e>meia|{_NUM_Q})(?: (?P<u2>minutos?|segundos?))?)?")
+_SO_O_DIA = re.compile(r"\b(?P<semana>(?:(?:na|no|nesta|neste|esta|este|proxima|proximo) )+(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira| feira)?)\b|\b(?P<dia>amanha|depois de amanha)(?P<parte> (?:de|a|pela) (?:manha|tarde|noite))?\b|\b(?:hoje )(?:de|a) (?:tarde|noite)\b")
+_REPETE_M = re.compile(r"\b(?:tod[ao]s?(?: os| as| o| a)? (?:dias?|noites?|manhas?|tardes?|semanas?|horas?|mes|segundas?|tercas?|quartas?|quintas?|sextas?|sabados?|domingos?)|diariamente|dias uteis|sempre|cada|de segunda a sexta)\b")
+# o que pode esperar a hora: coisas que ele faz. Pergunta, recado, nota e pesquisa ficam de fora
+_PODE_MARCAR = {"video", "abrir", "abrir_dentro", "abrir_na_web", "abrir_site", "abrir_em_nova", "abrir_nesta_aba", "ir_para_aba", "ir_ao_endereco", "aba_numero", "aba_de_antes", "fechar_programa", "fechar_navegador", "fechar_aba", "fechar_ultimos", "fechar_tudo",
+                "fechar_pastas", "janela", "janela_atual", "organizar_janelas", "area_de_trabalho", "no_navegador", "chrome_faz", "atualizar_pagina", "volume", "volume_app", "volume_musica", "volume_jogo", "midia", "midia_app", "tocar_spotify", "tocar_padrao",
+                "tocar_video", "tocar_qualquer", "tocar_em_cheia", "pesquisar_videos", "pesquisar_no_site", "tela_cheia", "brilho", "tema", "radio", "ativar_modo", "modo_jogo", "minimizar_me", "abrir_me", "imprimir_tela", "gravar_tela", "energia", "roteiro", "checkup",
+                "mexer_na_steam", "baixar_jogo", "instalar_programa", "limpar_temporarios", "organizar_downloads", "procurar_virus", "trocar_som", "bom_dia", "noticias", "whatsapp_conversa", "papel_de_parede", "aguardar", "minha_voz", "transmitir_tela", "fechar_me", "voltar_musica", "no_studio", "comecar_ditado", "verificar_versao"}
+_TEM_HORA_PROPRIA = {"lembrar", "criar_rotina", "avisar_quando", "cronometro"}
+
+def _hora_do_trecho(m, qual, agora, outro_dia=""):
+    """O dia e a hora de um trecho como "às 20h", "amanhã às 7" ou "daqui a meia hora"."""
+    if qual == "daqui":
+        vale = lambda t: float(t) if t.isdigit() else float(_VALE_H[t])
+        u = 1 if m["u"].startswith("seg") else 60 if m["u"].startswith("min") else 3600
+        s = vale(m["q"]) * u
+        if m["e"]:
+            s += u / 2 if m["e"] == "meia" or not m["u2"] and u == 3600 and m["e"] == "meia" else vale(m["e"]) * (1 if (m["u2"] or "").startswith("seg") else 60 if u == 3600 else 1)
+        return agora + timedelta(seconds=s) if 0 < s <= 86400 * 2 else None
+    if qual == "dia":
+        return interpretar(m[0], agora)[0]
+    dia = " ".join(x.strip(" ,") for x in (m["dia"], m["dia2"]) if x) or outro_dia
+    parte = re.sub(r"\bhoje\b", "", (m["parte"] or "").strip(" ,")).strip()
+    if "hoje" in (m["parte"] or ""):
+        dia = dia or "hoje"
+    if m["meio"]:
+        h, mi = (12 if "meio" in re.sub(r"meia$", "", m["meio"]) else 0), 30 if m["meio"].endswith(" e meia") else 0
+        if not h and not dia:  # "à meia-noite" é a próxima
+            return datetime.combine(agora.date() + timedelta(days=1), datetime.min.time()).replace(minute=mi)
+    else:
+        h = int(m["h"]) if m["h"].isdigit() else _VALE_H[m["h"]]
+        mi = int(m["min"]) if m["min"] else 0 if not m["e"] else 30 if m["e"] == "meia" else int(m["e"]) if m["e"].isdigit() else int(_VALE_H[m["e"]])
+        if h == 24:
+            h = 0
+    return interpretar(f"{dia} às {h}h{mi:02d} {parte}".strip(), agora)[0]
+
+def _horas_da_frase(texto):
+    """[(onde começa, onde termina, achado, tipo)], na ordem da frase; None se a hora faz parte de outra coisa."""
+    s, l = simples(texto), []
+    for qual, r in (("daqui", _DAQUI_A), ("hora", _A_HORA), ("dia", _SO_O_DIA)):
+        for m in r.finditer(s):
+            if any(m.start() < b and m.end() > a for a, b, *_ in l):
+                continue
+            antes = re.findall(r"[\w-]+", s[:m.start()])[-1:] or [""]
+            if qual == "hora" and not m["meio"]:
+                certo = m["sinal"] or m["horas"] or m["parte"] or m["dia"] or m["dia2"] or m["e"] or m["liga"].startswith(("quando", "assim"))
+                depois = s[m.end():].lstrip()
+                if m["h"].isdigit() and int(m["h"]) > 24 or m["min"] and int(m["min"]) > 59:
+                    return None
+                if not certo:  # "às 8", só o número: não pode ser "as 8 abas"
+                    resto = re.sub(r"^(?:e|ai|entao|por favor|depois|voce|,|\.)+\s*", "", depois).split()
+                    if depois and not re.match(r"[,.;]|e |ai |por favor|pra mim", depois) and not _comeca_algo([re.sub(r"\W", "", x) for x in resto] or [""], 0):
+                        continue
+                    if re.search(r"\bas$", s[:m.start("h")].rstrip()) and texto[:m.start("h")].rstrip()[-2:].lower() == "as" and not m.start() == 0 and re.search(r"\b(?:fech|abr|minimiz|maximiz|junt|ver|mostr)\w*$", s[:m.start()].strip()):
+                        continue  # "fecha as 2"
+            if antes[0] == "que" and re.search(r"\b(?:quero|queria|preciso|gostaria) que$", s[:m.start()].rstrip()):
+                antes = [""]
+            if antes[0] in ("ate", "entre", "desde", "das", "de", "do", "da", "dos", "para", "pra", "que", "pro") and qual != "daqui" or antes[0] in ("ate", "que", "de", "a", "cada") and qual == "daqui" and m["liga"] in ("em", "depois de"):
+                return None
+            l.append((m.start(), m.end(), m, qual, ""))
+    return [x for x in sorted(l, key=lambda x: x[0]) if x[3] != "dia" or not x[2]["semana"] or any(y[3] == "hora" for y in l)]
+
+def _pedacos_com_hora(texto, horas):
+    """Corta a frase onde começa outro pedido. Cada pedaço: [texto sem a hora, a hora ou None, texto original]."""
+    s, cortes = simples(texto), [(0, 0)]
+    for m in re.finditer(r"(?:\s*[,.;]+\s*(?:(?:e|ai|depois|entao|dai) )*|\s+(?:e depois|e ai|e entao|ai depois|em seguida|depois disso|depois|entao|dai|ai|e|mas) )(?=\S)", s):
+        if any(a < m.end() and b > m.start() + 1 and not (b <= m.start() + 1 or a >= m.end()) for a, b, *_ in horas):
+            continue
+        ns = [re.sub(r"[^\w]", "", x) for x in s[m.end():].split()]
+        fim = next((a for a, *_ in horas if a > m.end()), 0)
+        outro = re.match(r"(?:o|a|os|as) \w", s[m.end():]) and fim and any(b <= m.start() + 1 for _, b, *_ in horas) and len(s[m.end():fim].split()) < 6  # "abre o Discord às 20h e o Spotify às 21h"
+        if any(a == m.end() for a, *_ in horas) or outro or ns and ns[0] not in ("o", "a", "os", "as", "no", "na") and _comeca_algo(ns, 0):
+            cortes.append((m.start(), m.end()))
+    l = []
+    for i, (_, a) in enumerate(cortes):
+        b = cortes[i + 1][0] if i + 1 < len(cortes) else len(texto)
+        dela = [h for h in horas if a <= h[0] < b]
+        t = texto[a:b]
+        for h in reversed(dela):
+            x, y = h[0] - a, h[1] - a
+            t = t[:x].rstrip(" ,") + " " + t[y:].lstrip(" ,")
+        if len(dela) == 2 and {h[3] for h in dela} == {"dia", "hora"}:  # "amanhã abre o Classroom às 8h"
+            d, h = sorted(dela, key=lambda h: h[3])
+            if h[2]["dia"] or h[2]["dia2"]:
+                return None
+            dela = [(*h[:4], d[2][0])]
+        if len(dela) > 1 or dela and dela[0][3] == "dia" and dela[0][2]["semana"]:
+            return None
+        l.append([re.sub(r"\s+", " ", t).strip(" ,.;"), dela[0] if dela else None, texto[a:b].strip(" ,.;")])
+    junto_, i = [], 0
+    while i < len(l):  # "às 20h, abre o YouTube" e "fecha o Discord, daqui a 10 minutos": a hora ficou sozinha
+        x = l[i]
+        if x[1] and not re.sub(r"(?i)\b(?:jarvis|por favor|ei|ok|entao|então|a[ií]|e|quero que|voc[eê])\b|\W", "", x[0]):
+            if i + 1 < len(l) and not l[i + 1][1] and (i == 0 or not junto_ or junto_[-1][1]):
+                l[i + 1] = [l[i + 1][0], x[1], x[2] + " " + l[i + 1][2]]
+            elif junto_ and not junto_[-1][1]:
+                junto_[-1][1], junto_[-1][2] = x[1], junto_[-1][2] + " " + x[2]
+            elif i + 1 < len(l) and not l[i + 1][1]:
+                l[i + 1] = [l[i + 1][0], x[1], x[2] + " " + l[i + 1][2]]
+            else:
+                return None
+        else:
+            junto_.append(x)
+        i += 1
+    return junto_
+
+def _ordem_para_marcar(t, mais=()):
+    """O que o pedaço manda fazer, se for coisa de fazer."""
+    a = comando_longo(t) or entender(t)
+    if a and a[0] is agenda and re.match(r"abr", _liso(t)):
+        return abrir, ("Google Agenda", False)
+    l = a[1][0] if a and a[0] in (varios, fazer_tudo) else [a]
+    if not a or not all(isinstance(x, tuple) and x and callable(x[0]) and (x[0].__name__ in _PODE_MARCAR or x[0].__name__ in mais) for x in l):
+        return None
+    if any(x[0] in (abrir, fechar_programa) and sujeira(x) > 2 and not _alvo_conhecido(x) for x in l):
+        return None
+    return a
+
+def rotear_marcado(texto):
+    """A frase tem hora: devolve o que fazer agora e o que fica marcado. None: não é com ele."""
+    try:
+        return _rotear_marcado(str(texto))
+    except Falha as e:  # "esse horário já passou"
+        return nao_deu_para_marcar, (str(e),)
+
+def _rotear_marcado(texto):
+    a = _rotear_marcados(texto)
+    if a:
+        return a
+    if len(texto) > 420 or not re.search(r"\d|\b(?:as|amanha|hora|horas|minutos?|segundos|meio|meia|hoje|noite|uma|manha|tarde|pelas|pras)\b", simples(texto)):
+        return None
+    texto = re.sub(r"^\s*(?:(?:ei|ok|oi|ô|o|ó|oh|olá|e aí)[\s,]+)?jarvis\b[\s,.!?:]*", "", texto.strip(), flags=re.I)
+    n = _liso(texto)
+    horas = _horas_da_frase(texto)
+    if not horas or _REPETE_M.search(n) or _COM_CERTEZA_CONVERSA.search(n) or re.search(r"\b(?:nao|se eu|se ele|rotina|quando (?:eu|o|a|ele|ela|tiver|abrir|terminar)|sempre que|toda vez)\b", n):
+        return None
+    if re.match(r"(?:qual|quais|quem|quanto|quantos|quantas|que horas|como|onde|o que|por ?que|sera que (?:vai|chove|tem)|tem |vai (?:ter|chover|passar|estar|fazer)|(?:eu )?(?:vou|vamos|estou|to|tenho) (?!abrir|fechar|(?:que|de) (?:abrir|fechar)))\b", n) or _RECADO_LONGO.match(n) or _TRADUZ_LONGO.match(n):
+        return None
+    pedacos = _pedacos_com_hora(texto, horas)
+    if not pedacos:
+        return None
+    agora, ja, marcar, alvo, verbo = datetime.now(), [], [], "", ""
+    for t, h, cru in pedacos:
+        if h:
+            propria = entender(cru)
+            if h[3] == "daqui" and propria and propria[0] is video and propria[1][0] in ("ir", "andar"):
+                return None  # "pula em 5 minutos": é um ponto do vídeo
+            if propria and (propria[0].__name__ in _TEM_HORA_PROPRIA or propria[0] is energia and len(propria[1]) > 1 and propria[1][1] and propria[1][0] in ("desligar", "reiniciar") and (entender(t) or (None,))[0] is energia):
+                if len(pedacos) == 1:
+                    return None  # "desliga o computador às 22h", "me lembra às 20h": já tinham hora
+                ja.append(propria)
+                continue
+        if re.fullmatch(r"(?:me )?(?:da|de|fala|fale|diz|diga|deseja)(?: um)? bom dia", _liso(t)):
+            t = "bom dia"
+        elif x := re.fullmatch(r"(?:deslig|cort|tir)\w* (?:a |o )?(musica|video|playlist)", _liso(t)):
+            t = "pausa o vídeo" if x[1] == "video" else "pausa a música"  # nunca o computador
+        k = re.match(r"\s*(\w+)", t)
+        if re.match(r"(?:o|a|os|as) \w", _liso(t)) and verbo:
+            t = f"{verbo} {t}"
+        elif k and not re.match(r"(?:o|a|os|as)$", simples(k[1])):
+            verbo = k[1]
+        m = re.fullmatch(r"(?P<v>(?:fech|encerr|minimiz|maximiz|abr)\w*)(?: (?:el[ea]|isso|ess[ea]|de novo|tudo isso))*", _liso(t))
+        if m:
+            u = SESSAO.get("ultima")
+            x = alvo or (_alvo_do_passo(u[:2]) if u and time.time() - u[2] < 300 else "")
+            if not x:
+                return None
+            t = f"{m['v']} o {x}"
+        a = _ordem_para_marcar(t) or not h and marcar and _ordem_para_marcar(marcar[-1][1] + " e " + t, ("pesquisar", "pesquisar_fontes", "pesquisar_aqui"))
+        if not a:
+            return None
+        if a[0] is fechar_aba and alvo and not a[1]:
+            t = f"fecha o {alvo}"
+        ultimo = a[1][0][-1] if a[0] in (varios, fazer_tudo) else a
+        alvo = _alvo_do_passo(ultimo) or (str(ultimo[1][0]) if ultimo[0] in (ir_para_aba, abrir_na_web, abrir_dentro, abrir_site) and ultimo[1] else "") or alvo
+        if h:
+            quando = _hora_do_trecho(h[2], h[3], agora, h[4])
+            if not quando:
+                return None
+            marcar.append((quando, t))
+        elif marcar:  # "às 20h abre o Discord e fecha o Chrome": a hora vale para os dois
+            marcar[-1] = (marcar[-1][0], marcar[-1][1] + " e " + t)
+        else:
+            ja.extend(a[1][0] if a[0] in (varios, fazer_tudo) else [a])
+    if not marcar:
+        return None
+    fim = (marcar_ordens, (tuple((q.isoformat(timespec="seconds"), t) for q, t in marcar),))
+    return (varios, (ja + [fim],)) if ja else fim
+
+def nao_deu_para_marcar(motivo):
+    return {"fala": motivo, "cartao": None}
+
+def _quando_falado(q):
+    d = datetime.fromisoformat(q) if isinstance(q, str) else q
+    falta = (d - datetime.now()).total_seconds()
+    if 0 < falta < 90 or 0 < falta < 3600 and d.second:
+        return f"daqui a {round(falta)} segundos" if falta < 90 else f"daqui a {round(falta / 60)} minutos, às {hora_falada(d)}"
+    return f"{dia_falado(d)} às {hora_falada(d)}"
+
+def marcar_ordens(ordens):
+    with TRAVA:
+        lista = ler_rotinas()
+        for q, t in ordens:
+            if not any(r["tipo"] == "uma_vez" and r["quando"] == q and r["ordem"] == t for r in lista):
+                lista.append({"tipo": "uma_vez", "quando": q, "ordem": t, "id": secrets.token_hex(5), "ligada": True})
+        gravar_rotinas(lista)
+    dito = "; ".join(f"{_quando_falado(q)}, {t}" for q, t in ordens)
+    return {"fala": f"Marcado, senhor: {dito}.", "cartao": cartao_rotinas()}
+
+def marcadas():
+    return sorted((r for r in ler_rotinas() if r["tipo"] == "uma_vez"), key=lambda r: r["quando"])
+
+def ver_marcadas():
+    l = marcadas()
+    outros = len(ler_lembretes())
+    fim = f" Há também {outros} {'lembrete' if outros == 1 else 'lembretes'} na agenda." if outros else ""
+    return {"fala": ("Está marcado, senhor: " + "; ".join(f"{_quando_falado(r['quando'])}, {r['ordem']}" for r in l[:5]) + "." if l else "Nenhum pedido marcado, senhor.") + fim, "cartao": cartao_rotinas() if l else None}
+
+def desmarcar(busca="", hora=""):
+    """busca: palavras do pedido; "*" para todos; vazio para o último marcado."""
+    with TRAVA:
+        lista = ler_rotinas()
+        uma = [r for r in lista if r["tipo"] == "uma_vez"]
+        palavras = [p for p in re.findall(r"\w+", simples(busca)) if p not in SOBRA and len(p) > 1]
+        sai = uma if busca == "*" else [r for r in uma if (not palavras or all(p in simples(r["ordem"]) for p in palavras)) and (not hora or r["quando"][11:16] == hora)] if palavras or hora else uma[-1:]
+        if not sai:
+            raise Falha("Não encontrei esse pedido marcado, senhor.")
+        gravar_rotinas([r for r in lista if r not in sai])
+    return {"fala": "Desmarcado, senhor: " + "; ".join(r["ordem"] for r in sai[:4]) + ".", "cartao": None}
+
+def _rotear_marcados(texto):
+    """Ver e cancelar o que ficou marcado. Só existe quando há algo marcado."""
+    n = _pedido_liso(texto)
+    if not re.match(r"(?:cancel|desmarc|apag|tir|remov|esquec|exclu|deix|nao|o que|quais|qual|tem|mostr|ver|lista)", n) or not (l := marcadas()):
+        return None
+    if re.fullmatch(r"(?:me )?(?:(?:mostr\w*|diz|fala|ver|lista\w*) )?(?:o que|quais(?: sao)?(?: as| os)?(?: ordens| pedidos| coisas)?|tem (?:alguma coisa|algo))(?: (?:que )?(?:voce )?(?:ta|esta|tem|ficou|estao|tao))?(?: (?:ai|de))? (?:marcad|agendad|programad)[oa]s?(?: (?:pra|para|por) .*| ai| hoje)?", n):
+        return ver_marcadas, ()
+    if SESSAO["turnos"] and SESSAO["turnos"][-1].get("acao") == "marcar_ordens" and re.fullmatch(r"(?:nao )?(?:cancel\w*|desmarc\w*|esquec\w*|deixa (?:pra la|quieto))(?: (?:isso|ai|esse|essa|o que eu (?:marquei|pedi)|por favor))*", n):
+        return desmarcar, ()
+    m = re.fullmatch(r"(?:cancel|desmarc|apag|tir|remov|esquec|exclu)\w* (?P<x>.+)", n) or re.fullmatch(r"nao (?:precisa|quero)(?: que voce)?(?: mais)? (?P<x>.+)", n)
+    if not m:
+        return None
+    x = m["x"]
+    if re.fullmatch(r"(?:tudo|todos|todas)(?: (?:o )?(?:que )?(?:os |as )?(?:pedidos |ordens )?(?:(?:ta|esta|estao|eu|voce) )?(?:marcad|agendad|programad|marqu)\w*)?", x):
+        return (desmarcar, ("*",)) if re.search(r"marc|marqu|agend|program", n) else None
+    hora = ""
+    h = re.search(r"\b(?:das|as|da|de|pras) (\d{1,2})(?:[h ](\d{2})| ?h(?:oras?)?)?\b", x)
+    if h:
+        hora, x = f"{int(h[1]):02d}:{int(h[2] or 0):02d}", (x[:h.start()] + x[h.end():]).strip()
+        if not any(r["quando"][11:16] == hora for r in l) and int(h[1]) < 12:
+            hora = f"{int(h[1]) + 12:02d}:{int(h[2] or 0):02d}"
+    marca = re.search(r"\b(?:que )?(?:(?:ta|esta|estava|ficou|eu|voce) )*(?:marcad|agendad|programad|marquei|agendei)\w*\b", x)
+    if marca:
+        x = (x[:marca.start()] + x[marca.end():]).strip()
+    x = re.sub(r"\b(?:o|a|os|as|que|de|do|da|pra|para|pedido|ordem|abertura|fechamento|abrir|fechar|abre|fecha)\b", " ", x)
+    x = re.sub(r"\s+", " ", x).strip()
+    if not (marca or hora) or x and not any(all(p in simples(r["ordem"]) for p in x.split()) for r in l):
+        return None
+    return desmarcar, (x, hora)
+
+def conferir_marcadas(agora=None):
+    """Chamado a cada 5 segundos. Passou mais de 10 minutos da hora (o PC estava desligado): avisa e não faz."""
+    agora = agora or datetime.now()
+    with TRAVA:
+        lista = ler_rotinas()
+        vence = [r for r in lista if r["tipo"] == "uma_vez" and datetime.fromisoformat(r["quando"]) <= agora]
+        if not vence:
+            return
+        gravar_rotinas([r for r in lista if r not in vence])
+    for r in sorted((r for r in vence if r.get("ligada", True)), key=lambda r: r["quando"]):
+        q = datetime.fromisoformat(r["quando"])
+        if (agora - q).total_seconds() <= 600:
+            AVISOS.append({"tipo": "rotina", "ordem": r["ordem"], "nome": f"marcado para {hora_falada(q)}", "ate": time.time() + 600})
+        else:
+            AVISOS.append({"tipo": "recado", "fala": f"Eu não estava aberto {dia_falado(q) if q.date() >= agora.date() else f'no dia {q.day}'} às {hora_falada(q)}, senhor, e não fiz o que estava marcado: {r['ordem']}."})
+
+def avisos_no_prazo():
+    """O que a tela vai receber agora. Pedido marcado que esperou demais pela tela não roda mais."""
+    novos = [AVISOS.pop(0) for _ in range(len(AVISOS))]
+    return [a if a.get("ate", 9e12) > time.time() else {"tipo": "recado", "fala": f"Passou da hora, senhor, e eu não fiz: {a['ordem']}."} for a in novos]
+
+SEM_PERGUNTA |= {"marcar_ordens", "ver_marcadas", "desmarcar", "nao_deu_para_marcar"}
+AJUDA.append(["Marcar para depois", ["abre o YouTube às 20h", "daqui a 10 minutos fecha o Discord", "o que está marcado?", "cancela o que está marcado"]])
+
+#@@ base/instalar_maos_e_ouvidos.py
 # ---------- instalar as mãos e os ouvidos ----------
 def baixar_pacote(nome, destino, dizer=print):
     """Só pacotes prontos do repositório oficial do Python, em uma pasta do Jarvis: não mexe no Python do senhor."""
@@ -35340,10 +37307,10 @@ def instalar_maos(dizer=print):
 
 def instalar_pecas(quais="tudo"):
     """"Instale suas mãos", "instale seus ouvidos"."""
-    fazer = [f for x, tem, f in (("maos", tem_maos, instalar_maos), ("ouvidos", tem_ouvidos, instalar_ouvidos), ("chamado", tem_chamado, instalar_chamado)) if quais in ("tudo", x) and not tem()]
+    fazer = [f for x, tem, f in (("maos", tem_maos, instalar_maos), ("ouvidos", tem_ouvidos, instalar_ouvidos), ("chamado", tem_chamado, instalar_chamado), ("botoes", tem_botoes, instalar_botoes)) if quais in ("tudo", x) and not tem()]
     if not fazer:
-        return {"fala": {"maos": "Minhas mãos já estão instaladas", "ouvidos": "Meus ouvidos já estão instalados", "chamado": "O chamado já está instalado"}.get(quais, "Já está tudo instalado") + ", senhor.", "cartao": None}
-    if "baixando" in PECAS["maos"] + PECAS["ouvidos"] + PECAS["chamado"]:
+        return {"fala": {"maos": "Minhas mãos já estão instaladas", "ouvidos": "Meus ouvidos já estão instalados", "chamado": "O chamado já está instalado", "botoes": "O reconhecimento de botões já está instalado"}.get(quais, "Já está tudo instalado") + ", senhor.", "cartao": None}
+    if "baixando" in PECAS["maos"] + PECAS["ouvidos"] + PECAS["chamado"] or "instalando" in PECAS["botoes"]:
         return {"fala": "Já estou baixando, senhor. Aviso quando terminar.", "cartao": None}
     def ir():
         certo = [f() for f in fazer]
@@ -35354,6 +37321,8 @@ def instalar_pecas(quais="tudo"):
 def rotear_pecas(texto):
     n = _liso(texto)
     m = re.fullmatch(rf"{_PEDE_JEITO}(?:instal\w*|baix\w*|coloc\w*|ativ\w*) (?:o |a |as |os )?(?:(?P<m>(?:su|tu)as maos|playwright|play right)|(?P<o>(?:seus|teus) ouvidos|(?:faster )?whisper|uisper))(?: (?P<t>e .+))?(?: (?:pra|para) mim)?", n)
+    if re.fullmatch(rf"{_PEDE_JEITO}(?:instal\w*|ativ\w*|coloc\w*) (?:o |a |as |os )?(?:omni ?(?:parser|parse|passer|parcer)|reconhecimento de (?:botoes|icones)|(?:seus|teus) olhos de botoes)(?: (?:pra|para) mim)?", n):
+        return instalar_pecas, ("botoes",)
     if m:
         return instalar_pecas, ("tudo" if m["t"] else "maos" if m["m"] else "ouvidos",)
     m = re.fullmatch(rf"{_PEDE_JEITO}(?P<v>abr\w*|us\w*|nao us\w*|par\w* de (?:usar|abrir)) (?:(?:sempre )?(?:os )?sites (?:sempre )?(?:n?a (?:sua|minha) janela|n?o (?P<c>meu|seu) (?:chrome|navegador))|(?:su|tu)as maos (?:pr?a|para) (?:abrir )?(?:os )?sites)(?: (?:sempre|a partir de agora|de agora em diante))?", n)
@@ -35371,6 +37340,7 @@ FLUXOS |= {fazer_passos, ler_site, passos_e_ler}
 SEM_PERGUNTA |= {"fazer_no_site", "fazer_passos", "abrir_site", "abrir_no_chrome", "ler_site", "listar_site", "passos_e_ler", "escolher_duvida", "instalar_pecas", "preferir_maos"}
 AJUDA.append(["Mãos nos sites", ["entre no site da Kabum e clique em ofertas", "clique em entrar", "escreva Carlos no campo nome", "marque frete grátis", "escolha São Paulo no estado", "desça até as avaliações", "abra o segundo resultado", "recuse os cookies", "o que dá pra clicar?", "resuma essa página", "abra no meu Chrome"]])
 
+#@@ voz/ouvidos.py
 # ==================== OS OUVIDOS: Faster Whisper, neste computador ====================
 OUVIDO_VERSAO = "1.2.1"
 OUVIDO_SERVO = r'''
@@ -35795,6 +37765,686 @@ class Voz:
                 f.write(b"".join(tudo))
             os.replace(arquivo + ".novo", arquivo)
 
+#@@ base/dividir_em_pastas.py
+# ---------- o código separado em pastas: um jarvis.py só na entrega, e cada habilidade na sua pasta depois de instalado ----------
+# No arquivo inteiro, cada parte começa com uma linha "#@@ pasta/arquivo.py". A instalação separa por essas linhas.
+HABILIDADES = os.path.join(PASTA, "habilidades")
+_ABRIDOR = '''"""Jarvis: abre as habilidades que estão na pasta ao lado, uma por uma, na ordem certa.
+
+O código fica em habilidades. Para trocar de versão, use o jarvis.py novo com --instalar.
+"""
+import os, sys, time
+
+def _carregar(_g):
+    pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "habilidades")
+    def ler(nome):
+        caminho = os.path.join(pasta, *nome.split("/"))
+        with open(caminho, "rb") as f:
+            return compile(f.read(), caminho, "exec", dont_inherit=True)
+    antes = dict(_g)
+    try:
+        with open(os.path.join(pasta, "ordem.txt"), encoding="utf-8-sig") as f:
+            nomes = [x for x in (l.split("#")[0].strip() for l in f) if x]
+        partes = [ler(x) for x in nomes]  # primeiro confere todas; só depois começa
+        for p in partes[:-1]:
+            exec(p, _g)
+        return partes[-1]
+    except Exception as e:  # uma parte sumiu ou foi mexida: abre pela cópia inteira
+        try:
+            with open(os.path.join(os.path.dirname(pasta), "jarvis.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%d/%m %H:%M:%S ") + "Habilidades: " + repr(e)[:300] + ". Abri pela cópia de reserva.\\n")
+        except OSError:
+            pass
+        _g.clear()
+        _g.update(antes)
+        return ler("reserva.py")
+
+exec(_carregar(globals()), globals())
+'''
+
+def separar_partes(tudo):
+    """[(parte, conteúdo)] do arquivo inteiro, ou [] se ele não tiver as marcas."""
+    marcas = list(re.finditer(rb"^#@@ ([a-z_]+/[a-z0-9_]+\.py)\n", tudo, re.M))
+    if not marcas or marcas[0].start():
+        return []
+    fins = [m.start() for m in marcas[1:]] + [len(tudo)]
+    return [(m[1].decode("ascii"), tudo[m.end():f]) for m, f in zip(marcas, fins)]
+
+def _gravar_parte(caminho, dados):
+    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+    with open(caminho + ".novo", "wb") as f:
+        f.write(dados)
+    os.replace(caminho + ".novo", caminho)
+
+def instalar_codigo(origem, app):
+    """Grava cada parte na pasta dela, a cópia de reserva e o jarvis.py que abre tudo. Devolve quantas partes."""
+    with open(origem, "rb") as f:
+        tudo = f.read().replace(b"\r\n", b"\n")
+    partes = separar_partes(tudo)
+    if not partes:
+        raise ValueError("este jarvis.py não tem as marcas das partes")
+    for nome, dados in partes:
+        compile(dados, nome, "exec", dont_inherit=True)
+    try:
+        with open(os.path.join(HABILIDADES, "ordem.txt"), encoding="utf-8-sig") as f:
+            antigas = {x for x in (l.split("#")[0].strip() for l in f) if re.fullmatch(r"[a-z_]+/[a-z0-9_]+\.py", x)}
+    except OSError:
+        antigas = set()
+    _gravar_parte(os.path.join(HABILIDADES, "reserva.py"), tudo)
+    for nome, dados in partes:
+        _gravar_parte(os.path.join(HABILIDADES, *nome.split("/")), dados)
+    _gravar_parte(os.path.join(HABILIDADES, "ordem.txt"), ("# Ordem em que o Jarvis abre as habilidades. Não troque de lugar.\n" + "\n".join(n for n, _ in partes) + "\n").encode("utf-8"))
+    for nome in antigas - {n for n, _ in partes}:  # só o que uma instalação anterior minha criou e não existe mais
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(HABILIDADES, *nome.split("/")))
+    _gravar_parte(app, _ABRIDOR.encode("utf-8"))
+    return len(partes)
+
+#@@ base/lugar.py
+# ---------- onde o Jarvis mora: escolher a pasta na primeira instalação e mudar de lugar depois ----------
+_CMD_MUDAR = "Mudar o Jarvis de lugar.cmd"
+_NUVENS = r"(?:onedrive|dropbox|google ?drive|meu drive|my drive|icloud ?drive|mega)"
+
+def _longo(p):
+    """No Windows, caminhos com mais de 260 letras só abrem com este começo."""
+    p = os.path.abspath(p)
+    return "\\\\?\\" + p if os.name == "nt" and not p.startswith("\\\\") else p
+
+def _destino_certo(texto):
+    """O que ele digitou ou escolheu, sempre terminando em uma pasta chamada Jarvis."""
+    t = os.path.expandvars(os.path.expanduser(str(texto).strip().strip("\"'").strip()))
+    if re.fullmatch(r"[A-Za-z]:", t):
+        t += "\\"
+    if not t or not os.path.isabs(t):
+        return ""
+    t = os.path.normpath(t)
+    return t if os.path.basename(t).lower() == "jarvis" else os.path.join(t, "Jarvis")
+
+def _dentro_de_outra(a, b):
+    """a é b, ou fica dentro de b?"""
+    a, b = (os.path.normcase(os.path.realpath(x)) for x in (a, b))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+def _existe_acima(p):
+    while not os.path.isdir(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return p
+
+def tamanho_da_pasta(p):
+    total = 0
+    for r, _, fs in os.walk(_longo(p)):
+        for f in fs:
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(os.path.join(r, f))
+    return total
+
+def problema_da_pasta(destino, precisa=0, atual=""):
+    """(o que impede, o que é bom saber antes). Textos vazios: está tudo certo."""
+    if not destino:
+        return "Preciso do caminho inteiro, por exemplo D:\\Programas.", ""
+    if destino.startswith("\\\\"):
+        return "Pasta de rede não serve: o Jarvis precisa ficar em um disco deste computador.", ""
+    if os.name == "nt" and re.search(r'[<>"|?*%]|:(?!\\)', destino):
+        return "Esse caminho tem um sinal que o Windows não aceita.", ""
+    if atual and os.path.normcase(destino) == os.path.normcase(atual):
+        return "O Jarvis já está nessa pasta.", ""
+    if atual and (_dentro_de_outra(destino, atual) or _dentro_de_outra(atual, destino)):
+        return "Essa pasta fica dentro da pasta do Jarvis, ou o contrário. Escolha outra.", ""
+    for v in ("SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"):
+        if os.environ.get(v) and _dentro_de_outra(destino, os.environ[v]):
+            return "O Windows protege essa pasta, e o Jarvis não conseguiria gravar nela. Escolha outra.", ""
+    if os.path.isfile(destino) or os.path.isdir(destino) and os.listdir(destino):
+        return "Já existe uma pasta Jarvis com coisas dentro nesse lugar. Escolha outra, para eu não misturar nada.", ""
+    acima = _existe_acima(destino)
+    if not os.path.isdir(acima):
+        return "Não achei esse disco.", ""
+    try:
+        teste = os.path.join(acima, f"jarvis_teste_{secrets.token_hex(4)}.tmp")
+        with open(teste, "w") as f:
+            f.write("ok")
+        os.remove(teste)
+    except OSError:
+        return "Não tenho permissão para gravar nesse lugar. Escolha outro.", ""
+    livre = shutil.disk_usage(acima).free
+    if precisa and livre < precisa:
+        return f"Não cabe: preciso de {precisa / 1e9:.1f} GB e há {livre / 1e9:.1f} GB livres.", ""
+    aviso = ""
+    if re.search(rf"(?:^|[\\/]){_NUVENS}(?: - [^\\/]+)?[\\/]", simples(destino)):
+        aviso = "Essa pasta é copiada para a internet (nuvem). Suas conversas, contatos e notas iriam junto, e o Jarvis pode travar."
+    elif os.name == "nt" and ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(destino)[0] + "\\") == 2:
+        aviso = "Esse disco é removível. Sem ele ligado, o Jarvis não abre."
+    return "", aviso
+
+def _janela_de_pasta():
+    """A janela de escolher pasta do Windows. "" se ele fechou; None se não há como abrir."""
+    try:
+        import tkinter
+        from tkinter import filedialog
+        r = tkinter.Tk()
+        r.withdraw()
+        r.attributes("-topmost", True)
+        try:
+            return filedialog.askdirectory(parent=r, title="Onde o Jarvis deve ficar?", mustexist=True) or ""
+        finally:
+            r.destroy()
+    except Exception as e:
+        print("  Não consegui abrir a janela:", repr(e)[:80])
+        return None
+
+def _le(pergunta):
+    try:
+        return input(pergunta).strip()
+    except (EOFError, RuntimeError, OSError):  # sem ninguém para responder
+        return None
+
+def perguntar_pasta(padrao="", precisa=0, atual="", dito=""):
+    """O caminho escolhido, ou "" se ele desistiu. Com padrao, Enter aceita."""
+    while True:
+        if dito:
+            r, dito = dito, ""
+        else:
+            print("\nOnde o Jarvis deve ficar?")
+            if padrao:
+                print(f"  Enter = {padrao} (recomendado)")
+            print("  1 = escolher em uma janela\n  ou digite o caminho, por exemplo D:\\Programas" + ("" if padrao else "\n  Enter = desistir"), flush=True)
+            r = _le("> ")
+            if r is None or not r:
+                return padrao
+            if r == "1":
+                r = _janela_de_pasta()
+                if not r:
+                    continue
+        d = _destino_certo(r)
+        ruim, aviso = ("", "") if d and padrao and os.path.normcase(d) == os.path.normcase(padrao) else problema_da_pasta(d, precisa, atual)
+        if ruim:
+            print("  " + ruim, flush=True)
+            continue
+        if aviso:
+            print("  Atenção: " + aviso, flush=True)
+            if (_le("  Usar mesmo assim? (s/n) ") or "n").lower()[:1] != "s":
+                continue
+        print("  Vai ficar em:", d, flush=True)
+        return d
+
+def argumento(nome):
+    """O valor que vem depois de --nome, ou ""."""
+    a = sys.argv[1:]
+    return a[a.index(nome) + 1] if nome in a and a.index(nome) + 1 < len(a) and not a[a.index(nome) + 1].startswith("--") else ""
+
+def guardar_lugar():
+    """Anota onde o Jarvis está: o próximo --instalar acha sozinho."""
+    os.makedirs(os.path.dirname(_ONDE_ESTOU), exist_ok=True)
+    with open(_ONDE_ESTOU, "w", encoding="utf-8") as f:
+        f.write(PASTA)
+
+def gravar_cmd_mudar():
+    """O arquivo que muda o Jarvis de lugar com dois cliques. Tudo em uma linha: o próprio arquivo muda de pasta no meio."""
+    py = python_escondido()
+    texto = ("@echo off\r\nchcp 65001 >nul\r\ntitle Mudar o Jarvis de lugar\r\n"
+             f'cd /d "%TEMP%" & (if exist "{py}" ("{py}" "%~dp0jarvis.py" --mudar) else (py "%~dp0jarvis.py" --mudar)) & pause & exit\r\n')
+    with open(os.path.join(PASTA, _CMD_MUDAR), "w", encoding="utf-8", newline="") as f:
+        f.write(texto)
+
+def criar_atalhos():
+    """Área de trabalho e menu Iniciar. False se o Windows não deixou."""
+    comando = """$ErrorActionPreference = 'Stop'
+$s = New-Object -ComObject WScript.Shell
+foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+  $a = $s.CreateShortcut((Join-Path $p 'Jarvis.lnk'))
+  $a.TargetPath = $env:J_PY
+  $a.Arguments = '"' + $env:J_APP + '"'
+  $a.WorkingDirectory = $env:J_DIR
+  $a.IconLocation = $env:J_ICO
+  $a.Save()
+}"""
+    return not subprocess.run(["powershell", "-NoProfile", "-Command", comando], env=dict(os.environ, J_PY=_python_janela(), J_APP=os.path.join(PASTA, "jarvis.py"), J_DIR=PASTA, J_ICO=os.path.join(PASTA, "jarvis.ico"))).returncode
+
+def arrumar_lugar():
+    """Roda já na pasta nova: tudo o que guarda o caminho antigo passa a apontar para cá."""
+    guardar_lugar()
+    gravar_cmd_mudar()
+    if tem_chamado():
+        gravar_vigia()
+    if inicio_ligado():
+        gravar_inicio(True)
+    if os.name == "nt" and not criar_atalhos():
+        print("  Não consegui refazer os atalhos. Abra pelo jarvis.py da pasta nova.")
+    return 0
+
+def _soltar_pasta(pasta):
+    """Fecha o Jarvis e as peças dele que ainda estejam usando a pasta. Só programas que rodam de dentro dela."""
+    fechar_antigo()
+    if os.name != "nt":
+        return
+    subprocess.run(["powershell", "-NoProfile", "-Command", """$eu = [int]$env:J_EU; $fora = @($eu); $p = $eu
+for ($i = 0; $i -lt 8 -and $p; $i++) { $p = (Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction SilentlyContinue).ParentProcessId; if ($p) { $fora += $p } }
+Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(python|pythonw|chrome|msedge|node)\\.exe$' -and $fora -notcontains $_.ProcessId -and $_.CommandLine -and $_.CommandLine.IndexOf($env:J_PASTA, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"""],
+                   env=dict(os.environ, J_EU=str(os.getpid()), J_PASTA=pasta.rstrip("\\") + "\\"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    time.sleep(1.5)
+
+def _conferir_copia(a, b):
+    """Cada arquivo de a existe em b, com o mesmo conteúdo?"""
+    import filecmp
+    a, b = _longo(a), _longo(b)
+    for r, _, fs in os.walk(a):
+        for f in fs:
+            x = os.path.join(r, f)
+            y = os.path.join(b, os.path.relpath(x, a))
+            if not os.path.isfile(y) or os.path.getsize(x) != os.path.getsize(y) or not filecmp.cmp(x, y, shallow=False):
+                return os.path.relpath(x, a)
+    return ""
+
+def _levar(de, para):
+    """"levou" (o mesmo disco: a pasta só troca de endereço) ou "copiou" (a antiga continua lá)."""
+    os.makedirs(os.path.dirname(para), exist_ok=True)
+    if os.path.isdir(para):
+        os.rmdir(para)  # só existe aqui se estiver vazia
+    if os.stat(de).st_dev == os.stat(os.path.dirname(para)).st_dev:
+        for _ in range(4):
+            try:
+                os.rename(de, para)
+                return "levou"
+            except OSError:
+                time.sleep(1)
+    meio = para + ".copiando"
+    shutil.rmtree(_longo(meio), ignore_errors=True)
+    try:
+        print("  Copiando. Pode levar alguns minutos…", flush=True)
+        shutil.copytree(_longo(de), _longo(meio), ignore=shutil.ignore_patterns("Singleton*", "lockfile", "*.novo", "__pycache__"))
+        print("  Conferindo a cópia…", flush=True)
+        ruim = _conferir_copia(meio, de)
+        faltou = next((n for n in ("jarvis.py", "config.json", "notas.json", "memoria.db", "conversas.jsonl", "contatos.json") if os.path.isfile(os.path.join(de, n)) and not os.path.isfile(os.path.join(meio, n))), "")
+        if ruim or faltou:
+            raise OSError("a cópia ficou diferente em " + (ruim or faltou))
+        os.rename(meio, para)
+        return "copiou"
+    except (OSError, shutil.Error):
+        shutil.rmtree(_longo(meio), ignore_errors=True)
+        raise
+
+def _jarvis_respondendo(segundos, processo):
+    fim = time.time() + segundos
+    while time.time() < fim:
+        caiu = processo.poll() is not None
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{PORTA}/", timeout=3) as r:
+                if b"<title>Jarvis</title>" in r.read():
+                    return True
+        except OSError:
+            pass
+        if caiu:
+            return False
+        time.sleep(0.5)
+    return False
+
+def _abrir_de(pasta):
+    o = {"creationflags": 0x8 | 0x200} if os.name == "nt" else {"start_new_session": True}
+    return subprocess.Popen([_python_janela(), os.path.join(pasta, "jarvis.py")], cwd=pasta, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **o)
+
+def mudar_de_lugar(dito=""):
+    """python jarvis.py --mudar, ou dois cliques em "Mudar o Jarvis de lugar"."""
+    velha = PASTA
+    if not os.path.isfile(os.path.join(velha, "jarvis.py")):
+        print("Não achei o Jarvis instalado. Instale primeiro: python jarvis.py --instalar")
+        return 1
+    os.chdir(tempfile_pasta())  # não posso estar dentro da pasta que vai mudar
+    print("O Jarvis está em:", velha)
+    nova = perguntar_pasta("", int(tamanho_da_pasta(velha) * 1.05), velha, dito)
+    if not nova:
+        print("Tudo bem, não mudei nada.")
+        return 0
+    print(f"\nVou mudar o Jarvis\n  de:   {velha}\n  para: {nova}\nEle fecha agora e abre no lugar novo, com tudo o que é seu. Se for outro disco, a pasta antiga é apagada depois que eu conferir a cópia.", flush=True)
+    if (_le("Posso mudar? (s/n) ") or "n").lower()[:1] != "s":
+        print("Tudo bem, não mudei nada.")
+        return 0
+    _soltar_pasta(velha)
+    try:
+        como = _levar(velha, nova)
+    except (OSError, shutil.Error) as e:
+        print("Não consegui mudar:", str(e)[:200])
+        print("Nada se perdeu: o Jarvis continua em", velha)
+        _abrir_de(velha)
+        return 1
+    r = subprocess.run([python_escondido(), os.path.join(nova, "jarvis.py"), "--arrumar-lugar"], cwd=nova)
+    novo = _abrir_de(nova) if not r.returncode else None
+    if not novo or not _jarvis_respondendo(90, novo):
+        print("O Jarvis não abriu no lugar novo. Vou voltar como estava.", flush=True)
+        if novo:
+            novo.kill()
+            novo.wait(10)
+        try:
+            if como == "levou":
+                os.rename(nova, velha)
+            subprocess.run([python_escondido(), os.path.join(velha, "jarvis.py"), "--arrumar-lugar"], cwd=velha)
+            if como == "copiou":
+                shutil.rmtree(_longo(nova), ignore_errors=True)
+            _abrir_de(velha)
+            print("Pronto: ele continua em", velha)
+        except OSError as e:
+            print("Não consegui desfazer:", str(e)[:160], "\nO Jarvis está inteiro em", nova)
+        return 1
+    if como == "copiou":
+        shutil.rmtree(_longo(velha), ignore_errors=True)
+        if os.path.isdir(velha):
+            print("Sobrou alguma coisa na pasta antiga, que pode ser apagada à mão:", velha)
+    print("\nPronto! O Jarvis agora mora em", nova)
+    if os.path.isdir(os.path.join(nova, "extensao")):
+        print("Falta um passo no Chrome: a extensão ainda aponta para a pasta antiga. Diga ao Jarvis: instale a extensão.")
+    return 0
+
+def tempfile_pasta():
+    import tempfile
+    return tempfile.gettempdir()
+
+#@@ base/atualizar.py
+# ---------- versão, notas da versão e atualização pelo GitHub ----------
+# Só fala com o repositório oficial, só baixa o jarvis.py de uma versão publicada, confere a assinatura que o GitHub informa e guarda a versão anterior.
+_GH_API, _GH_BRUTO, _GH_SITE = "https://api.github.com/repos/", "https://raw.githubusercontent.com/", "https://github.com/"
+NOVIDADES = {"quando": 0, "lista": []}
+_ATUALIZANDO = threading.Lock()
+
+def _num_versao(v):
+    """"v3.1" -> (3, 1, 0, 0). Nada se não for um número de versão."""
+    m = re.fullmatch(r"v?\.?(\d{1,4}(?:\.\d{1,4}){0,3})", str(v).strip(), re.I)
+    return tuple((list(map(int, m[1].split("."))) + [0] * 3)[:4]) if m else ()
+
+def versao_atual():
+    """O número escrito no programa; se ele veio de uma versão publicada com número maior, vale o da publicação."""
+    d = ler_json("versao.json", {})
+    return d["publicada"] if d.get("programa") == VERSAO and _num_versao(d.get("publicada")) > _num_versao(VERSAO) else VERSAO
+
+def _github(caminho):
+    pedido = urllib.request.Request(_GH_API + REPOSITORIO + caminho, headers={"User-Agent": "Jarvis", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(pedido, timeout=12) as r:
+            return json.loads(r.read(8_000_000))
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            raise Falha("O GitHub pediu uma pausa nas consultas, senhor. Tente de novo em uma hora.") from None
+        if e.code == 404:
+            raise Falha("Não achei o meu endereço no GitHub, senhor.") from None
+        raise Falha(f"O GitHub respondeu com erro {e.code}, senhor. Tente mais tarde.") from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise Falha("Não consegui falar com o GitHub, senhor. Confira a internet.") from None
+
+def versoes(validade=600):
+    """As versões publicadas, da mais nova para a mais antiga. Rascunho e versão de teste ficam de fora."""
+    if NOVIDADES["lista"] and time.time() - NOVIDADES["quando"] < validade:
+        return NOVIDADES["lista"]
+    l = []
+    for r in _github("/releases?per_page=30"):
+        tag = str(r.get("tag_name") or "")
+        if r.get("draft") or r.get("prerelease") or not _num_versao(tag) or not re.fullmatch(r"[\w.\-]{1,40}", tag):
+            continue
+        a = next((a for a in r.get("assets") or [] if a.get("name") == "jarvis.py"), None)
+        l.append({"tag": tag, "versao": tag.lstrip("vV."), "nome": str(r.get("name") or "")[:120], "data": str(r.get("published_at") or "")[:10], "notas": str(r.get("body") or "")[:20000],
+                  "arquivo": {"url": str(a.get("browser_download_url") or ""), "tamanho": a.get("size"), "soma": str(a.get("digest") or "")} if a else None})
+    l.sort(key=lambda x: _num_versao(x["versao"]), reverse=True)
+    NOVIDADES.update(quando=time.time(), lista=l)
+    with contextlib.suppress(OSError):
+        gravar_json("novidades.json", l[:12])
+    return l
+
+def versao_nova(l):
+    return l[0] if l and _num_versao(l[0]["versao"]) > _num_versao(versao_atual()) else None
+
+def notas_da_versao():
+    """Para o botão da tela. Sem internet, mostra as últimas notas que já tinham chegado."""
+    try:
+        l, aviso = versoes(), ""
+    except Falha as e:
+        l, aviso = ler_json("novidades.json", []), str(e)
+    nova = versao_nova(l)
+    estado = aviso or (f"A versão {nova['versao']} está disponível." if nova else "O GitHub ainda não tem nenhuma versão publicada." if not l else "Você está na versão mais nova."
+                       if _num_versao(l[0]["versao"]) == _num_versao(versao_atual()) else f"Esta versão ainda não foi publicada. A mais nova no GitHub é a {l[0]['versao']}.")
+    return {"atual": versao_atual(), "nova": nova["versao"] if nova and not aviso else "", "estado": estado, "lista": [{k: x[k] for k in ("versao", "nome", "data", "notas")} for x in l]}
+
+def _resumo_das_notas(md):
+    """As primeiras novidades, em uma frase para falar."""
+    l = [re.sub(r"[*_`#>]|\[([^\]]*)\]\([^)]*\)|<[^>]+>", lambda m: m[1] or "", x).strip(" -•.:") for x in str(md).splitlines() if re.match(r"\s*(?:[-*•]|\d+[.)])\s+\S", x)]
+    l = [re.split(r"[:.;](?:\s|$)", re.sub(r"^\d+[.)]\s*", "", x))[0].strip()[:70] for x in l if x]
+    return ("As principais novidades: " + "; ".join(l[:3]) + ".") if l else ""
+
+def _pelo_celular():
+    return bool(getattr(_VEM_DO_CELULAR, "sim", False))
+
+def verificar_versao():
+    """"Verifique atualizações": olha o GitHub e, se houver versão nova, pergunta antes de baixar."""
+    l = versoes(0)
+    nova, atual = versao_nova(l), versao_atual()
+    if not l:
+        return {"fala": "Ainda não há nenhuma versão minha publicada no GitHub, senhor.", "cartao": None}
+    if not nova:
+        igual = _num_versao(l[0]["versao"]) == _num_versao(atual)
+        return {"fala": f"Já estou na versão mais nova, a {atual}, senhor." if igual else f"Estou na versão {atual}, mais nova que a {l[0]['versao']}, que é a última publicada no GitHub, senhor.", "cartao": None}
+    if _pelo_celular():
+        return {"fala": f"Saiu a versão {nova['versao']}, senhor, e eu estou na {atual}. Para atualizar, peça no computador.", "cartao": None}
+    return pedir_confirmacao(f"Saiu a versão {nova['versao']}, senhor, e eu estou na {atual}. {_resumo_das_notas(nova['notas'])} Se confirmar, eu baixo, fecho e abro de novo.".replace("  ", " "), atualizar_jarvis, nova["tag"])
+
+def dizer_versao():
+    return {"fala": f"Estou na versão {versao_atual()}, senhor.", "cartao": None}
+
+def abrir_notas():
+    if _pelo_celular():
+        return {"fala": f"Estou na versão {versao_atual()}, senhor. As notas ficam na minha tela, no computador.", "cartao": None}
+    return {"fala": "As notas da versão, senhor.", "cartao": None, "tela": {"abrir": "vernotas"}}
+
+def _baixar_versao(v):
+    """O jarvis.py publicado, já conferido com a assinatura que o GitHub guarda dele."""
+    a = v["arquivo"]
+    if a:
+        url, soma = a["url"], a["soma"]
+        if not url.startswith(f"{_GH_SITE}{REPOSITORIO}/releases/download/"):
+            raise Falha("O endereço da atualização não é o do meu repositório, senhor. Não baixei nada.")
+    else:  # sem anexo: o jarvis.py que está no repositório, nessa versão
+        url = f"{_GH_BRUTO}{REPOSITORIO}/{v['tag']}/jarvis.py"
+        x = next((x for x in _github(f"/git/trees/{v['tag']}").get("tree", []) if x.get("path") == "jarvis.py" and x.get("type") == "blob"), None)
+        if not x:
+            raise Falha(f"A versão {v['versao']} foi publicada sem o jarvis.py, senhor.")
+        soma = "git:" + str(x.get("sha"))
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Jarvis"}), timeout=60) as r:
+            dados = r.read(40_000_001)
+    except (OSError, http.client.HTTPException):
+        raise Falha("O download da atualização caiu no meio, senhor. Nada mudou; tente de novo.") from None
+    if soma.startswith("sha256:"):
+        certo = hashlib.sha256(dados).hexdigest() == soma[7:].lower()
+    elif soma.startswith("git:"):
+        certo = hashlib.sha1(b"blob %d\0" % len(dados) + dados).hexdigest() == soma[4:]
+    else:
+        certo = len(dados) == a["tamanho"]
+    if not certo:
+        raise Falha("A atualização chegou diferente do que está no GitHub, senhor. Não instalei nada.")
+    return dados
+
+def _conferir_programa(dados, versao):
+    """É mesmo um Jarvis inteiro, que sabe se instalar sozinho?"""
+    dados = dados.replace(b"\r\n", b"\n")
+    partes = dict(separar_partes(dados))
+    if not {"base/inicio.py", "base/atualizar.py", "base/abertura.py"} <= set(partes):
+        raise Falha(f"A versão {versao} foi publicada em um formato que eu não sei instalar sozinho, senhor. Nada mudou.")
+    try:
+        for nome, p in partes.items():
+            compile(p, nome, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError) as e:
+        print("Atualização com defeito:", repr(e)[:200])
+        raise Falha(f"A versão {versao} veio com defeito ou pede um Python mais novo, senhor. Nada mudou.") from None
+    m = re.search(rb'^VERSAO = "([\d.]+)"', partes["base/inicio.py"], re.M)
+    return m[1].decode() if m else ""
+
+# Um programinha à parte, porque o Jarvis precisa estar fechado para ser trocado. Se a versão nova não abrir, ele põe a antiga de volta.
+_TROCADOR = r'''import json, os, shutil, subprocess, sys, time, urllib.request
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+P, A = d["pasta"], os.path.join(d["pasta"], "atualizacao")
+JANELA = {"creationflags": 0x08000000} if os.name == "nt" else {}
+SOLTO = {"creationflags": 0x8 | 0x200} if os.name == "nt" else {"start_new_session": True}
+def anota(t):
+    try:
+        with open(os.path.join(P, "jarvis.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%d/%m %H:%M:%S ") + "Atualização: " + t + "\n")
+    except OSError:
+        pass
+def resposta():
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:%d/" % d["porta"], timeout=3) as r:
+            return b"<title>Jarvis</title>" in r.read()
+    except OSError:
+        return False
+def espera(quer, s, p=None):
+    fim = time.time() + s
+    while time.time() < fim:
+        caiu = p is not None and p.poll() is not None
+        if resposta() == quer:
+            return True
+        if caiu:  # fechou sozinho sem abrir a tela: não adianta esperar mais
+            return False
+        time.sleep(.5)
+    return False
+def copia(de, para):
+    os.makedirs(para, exist_ok=True)
+    shutil.copy2(os.path.join(de, "jarvis.py"), os.path.join(para, "jarvis.py"))
+    if os.path.isdir(os.path.join(de, "habilidades")):
+        shutil.rmtree(os.path.join(para, "habilidades"), ignore_errors=True)
+        shutil.copytree(os.path.join(de, "habilidades"), os.path.join(para, "habilidades"), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.novo"))
+    v = os.path.join(de, "versao.json")
+    if os.path.isfile(v):
+        shutil.copy2(v, os.path.join(para, "versao.json"))
+    elif os.path.isfile(os.path.join(para, "versao.json")):
+        os.remove(os.path.join(para, "versao.json"))
+def abre():
+    return subprocess.Popen([d["janela"], os.path.join(P, "jarvis.py")], cwd=P, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **SOLTO)
+def fim(ok, erro=""):
+    with open(os.path.join(A, "resultado.json"), "w", encoding="utf-8") as f:
+        json.dump({"ok": ok, "versao": d["versao"], "erro": erro[:300]}, f)
+    anota(("agora na versão " if ok else "não deu certo, voltei a anterior. Tentei a ") + d["versao"] + (": " + erro[:200] if erro else ""))
+erro = ""
+if not espera(False, 45):
+    try:
+        os.kill(d["pid"], 9)
+    except OSError:
+        pass
+time.sleep(1.5)
+anterior = os.path.join(A, "anterior")
+shutil.rmtree(anterior, ignore_errors=True)
+guardou = False
+try:
+    copia(P, anterior)
+    guardou = True
+    r = subprocess.run([d["python"], d["novo"], "--so-codigo"], env=dict(os.environ, JARVIS_PASTA=P), cwd=A, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, **JANELA)
+    if r.returncode:
+        raise RuntimeError("a instalação falhou: " + r.stdout.decode("utf-8", "replace")[-200:])
+    with open(os.path.join(P, "versao.json"), "w", encoding="utf-8") as f:
+        json.dump({"publicada": d["versao"], "programa": d["programa"]}, f)
+    fim(True)
+    p = abre()
+    if not espera(True, 90, p):
+        p.kill()
+        p.wait()
+        raise RuntimeError("a versão nova não abriu")
+except Exception as e:
+    erro = str(e)
+    if guardou:
+        copia(anterior, P)
+    fim(False, erro)
+    abre()
+for n in (d["novo"], sys.argv[1]):
+    try:
+        os.remove(n)
+    except OSError:
+        pass
+'''
+
+def atualizar_jarvis(tag):
+    """Depois do "sim": baixa, confere, fecha, troca e abre de novo."""
+    if _pelo_celular():
+        raise Falha("Atualizar é só pelo computador, senhor.")
+    if not os.path.isfile(os.path.join(HABILIDADES, "ordem.txt")):
+        raise Falha("Estou rodando fora da minha pasta, senhor. Instale primeiro com python jarvis.py --instalar; depois disso eu me atualizo sozinho.")
+    if not _ATUALIZANDO.acquire(blocking=False):
+        raise Falha("Já estou cuidando disso, senhor.")
+    try:
+        v = next((v for v in versoes() if v["tag"] == tag), None)
+        if not v or _num_versao(v["versao"]) <= _num_versao(versao_atual()):
+            raise Falha("Essa versão não é mais nova que a minha, senhor.")
+        dados = _baixar_versao(v)
+        programa = _conferir_programa(dados, v["versao"])
+        lugar = os.path.join(PASTA, "atualizacao")
+        os.makedirs(lugar, exist_ok=True)
+        if shutil.disk_usage(lugar).free < 100_000_000:
+            raise Falha("O disco está quase cheio, senhor. Libere um espaço antes de atualizar.")
+        novo, plano, troca = (os.path.join(lugar, x) for x in ("jarvis_novo.py", "plano.json", "trocador.py"))
+        with open(novo, "wb") as f:
+            f.write(dados)
+        with open(troca, "w", encoding="utf-8") as f:
+            f.write(_TROCADOR)
+        with open(plano, "w", encoding="utf-8") as f:
+            json.dump({"pasta": PASTA, "pid": os.getpid(), "porta": PORTA, "python": python_escondido(), "janela": _python_janela(), "novo": novo, "versao": v["versao"], "programa": programa}, f)
+        o = {"creationflags": 0x8 | 0x200} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([_python_janela(), troca, plano], cwd=lugar, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **o)
+    except BaseException:
+        _ATUALIZANDO.release()
+        raise
+    encerrar_programa()
+    return {"fala": f"Baixei e conferi a versão {v['versao']}, senhor. Vou fechar e já volto.", "cartao": None}
+
+def contar_atualizacao():
+    """Na abertura: diz como foi a atualização que acabou de acontecer."""
+    c = os.path.join(PASTA, "atualizacao", "resultado.json")
+    d = ler_json(os.path.join("atualizacao", "resultado.json"), {})
+    if not d:
+        return
+    with contextlib.suppress(OSError):
+        os.remove(c)
+    AVISOS.append({"tipo": "recado", "fala": f"Atualização pronta, senhor. Agora estou na versão {d.get('versao')}." if d.get("ok") else f"A versão {d.get('versao')} não funcionou aqui, senhor. Voltei para a anterior, e está tudo como antes."})
+
+def so_codigo():
+    """Usado pela atualização: troca só o programa, sem perguntar nem baixar peças."""
+    try:
+        instalar_codigo(os.path.abspath(__file__), os.path.join(PASTA, "jarvis.py"))
+        guardar_lugar()
+        gravar_cmd_mudar()
+        return 0
+    except (OSError, ValueError, SyntaxError) as e:
+        print(repr(e)[:300])
+        return 1
+
+# ---------- frases ----------
+_DE_OUTRO = re.compile(r"\b(?:windows|pc|computador|sistema|programas?|aplicativos?|apps?|drivers?|placa|nvidia|jogos?|steam|roblox|chrome|navegador|extensao|celular|iphone|discord|spotify|whatsapp|site|pagina|aba|noticias?|clima|preco|bolsa|cotac\w+|iphone|ios|bios|python|download|epic|valorant|minecraft)\b")
+_NOVA_V = r"(?:(?:alguma |uma |a |as |sua |suas |tua |nova |novas |ultimas? |por |se tem |se ha |se saiu |de )*(?:atualizac(?:ao|oes)|atualizacaozinha|updates?|up ?dates?|apdeites?)(?: nov[ao]s?| sua| suas| disponive(?:l|is)| pendentes?)*|(?:alguma |uma |a |sua |outra )*(?:versao (?:mais )?(?:nova|recente|atualizada)|nova versao|novas versoes)(?: sua| disponivel)*)"
+_DELE_V = r"(?: (?:d[eo] |do seu |no |n[oa] |pr[ao] |para |em |o |a )?(?:voce|vc|si|jarvis|seu programa|seu sistema|seu codigo|sua versao|github|git hub|ti))*"
+
+# Uma frase feita só destas palavras, com "atualização" ou "versão nova", só pode ser isso, em qualquer ordem
+_SO_ISSO = re.compile(r"(?:(?:verifi|confer|confir|chec|cheq|procur|busc|busq|consult|olh|pesquis|baix|instal|peg)\w*|ve|ver|veja|vai|va|la|ali|ai|aqui|ja|entra\w*|tem|ha|existe\w*|sai\w*|cheg\w*|aparec\w*|quer\w*|gostaria|preciso|saber|se|e|que|de|do|da|no|na|nas|em|o|a|os|as|um|uma|por|pra|para|mim|me|eu|voce|vc|jarvis|ti|si|sua|suas|tua|tuas|seu|algum\w*|outr[ao]s?|nov[ao]s?|mais|ultim[ao]s?|recentes?|disponive\w+|pendentes?|github|git|hub|atualizac(?:ao|oes)|updates?|versao|versoes|favor|agora|sera|pode|consegue|esta|faz|faca|fazer|lanc(?:ou|aram|ei)|public(?:ou|aram|uei)|post(?:ou|ei)|pro|mesmo|atualiz(?:ar|a|e)|algo|precisa\w*|precisando)(?: |$)")
+
+def rotear_versao(texto):
+    """"Verifique atualizações", "você está atualizado?", "qual a sua versão?". As do Windows, dos programas e dos jogos continuam onde estavam."""
+    n = _pedido_liso(texto)
+    fim = r"(?: (?:por favor|pra mim|para mim|ai|agora|senhor|(?<!\bdo )(?<!\bo )(?<!\bno )(?<!\bpro )(?<!\bpra )jarvis|ta|hein|ne|viu))+$"
+    n, dele = re.sub(fim, "", n), re.sub(fim, "", re.sub(r"^(?:ei |ok )?jarvis,? (?=voce|vc|ta |esta |se )", "", _liso(texto)))  # "dele": sem tirar o "você" do começo
+    if not n or len(n.split()) > 14 or _DE_OUTRO.search(re.sub(r"\bseu (?:programa|sistema|codigo)\b", "voce", n)):
+        return None
+    if re.fullmatch(rf"(?:(?:verifi|confer|confir|chec|cheq|procur|busc|busq|consult|olh|pesquis)\w*|d[ae]|ve|ver|veja|vai ver|tem|ha|existe\w*|saiu|chegou|apareceu|quero|sera que tem|quero saber se tem)(?: (?:uma olhada|se|la|no|na|github|git hub|em|ai|voce|ja|n[oa]s?|pra ver))*(?: (?:tem|ha|existe|saiu|chegou|apareceu))? {_NOVA_V}{_DELE_V}", n) \
+            or re.fullmatch(rf"(?:se atualiz(?:a|e|ar)|atualiz(?:a|e|ar)[- ]?se|(?:quero )?(?:atualiz(?:a|e|ar)|d[ae] (?:um )?update(?: em)?|fa(?:z|ca|zer) (?:a |uma )?(?:sua )?atualizacao(?: d[eo])?) (?:o |a |n[oa] |em )?(?:jarvis|voce(?: mesmo)?|seu (?:programa|sistema|codigo)|sua versao|si mesmo)|fa(?:z|ca|zer) (?:a )?sua atualizacao|(?:baix|instal|peg)\w* (?:a |sua |uma )*(?:nova versao|versao (?:mais )?nova|atualizacao|ultima versao)(?: sua| d[eo] (?:voce|jarvis))?)", n) \
+            or re.fullmatch(r"(?:sera que )?(?:voce|vc|jarvis|o jarvis) (?:ja )?(?:ta|esta) (?:atualizad[oa]|desatualizad[oa]|em dia|na (?:ultima|nova|versao mais nova)(?: versao)?|na versao mais (?:nova|recente|atual)|(?:rodando|usando) a (?:ultima versao|versao mais (?:nova|recente|atual)))(?: mesmo)?|(?:voce|vc|jarvis|o jarvis) (?:precisa|tem que|tem de) (?:ser atualizado|se atualizar|atualizar|de (?:atualizacao|update))|(?:(?:verifi|confer|chec|olh|busc|procur)\w*|ve|ver|veja)(?: se)?(?: (?:tem|ha|saiu))? (?:algo|alguma coisa|coisa) nov[ao] (?:no|la no) (?:github|git hub)|(?:tem|ha) (?:algo|alguma coisa|coisa)(?: nov[ao])? (?:pra|para) atualizar (?:em voce|no jarvis)|(?:tem|ha|alguma) novidade (?:de|na) (?:sua )?versao|(?:essa|esta) (?:e )?(?:a )?(?:sua )?(?:ultima versao|versao mais (?:nova|recente))(?: sua)?", dele):
+        return verificar_versao, ()
+    if re.fullmatch(r"(?:ei |ok )?(?:jarvis )?(?:se )?(?:atualiza|atualize|atualizar)(?: ai| agora| logo)? (?:o )?jarvis(?: ai| agora| por favor)*|(?:a )?(?:sua|essa) versao (?:e|ta|esta) (?:a )?(?:mais (?:nova|recente|atual)|ultima|atualizada)", _liso(texto)):
+        return verificar_versao, ()
+    if not _SO_ISSO.sub("", dele) and len(dele.split()) > 1 and not re.match(r"(?:me )?(?:\w+ )?(?:o )?que ", dele) and re.search(r"\b(?:atualizac(?:ao|oes)|updates?)\b|\b(?:nov[ao]s?|recentes?|ultim[ao]s?) vers(?:ao|oes)\b|\bvers(?:ao|oes) (?:mais )?(?:nov|recent)", dele):
+        return verificar_versao, ()
+    if re.fullmatch(r"(?:me )?(?:(?:abr|mostr|exib|ver|ve|le|lei|quer|d[ae]|quais)\w* )?(?:(?:sao |ver |abrir |as |suas |tuas |o |os )*)(?:notas? d[ae]s? (?:sua |nova |ultima )*(?:versao|versoes|atualizac(?:ao|oes))(?: nova)?|(?:patch|pet|pat|pacth) ?notes?(?: d[ae] (?:sua |nova |ultima )*(?:versao|atualizacao)(?: nova)?)?|novidades (?:d[ae]|dessa|desta) (?:sua |nova |ultima )*(?:versao|atualizacao)(?: nova)?|changelog)(?: d[eo] (?:voce|jarvis))?", n) \
+            or re.fullmatch(r"(?:(?:me )?(?:fal|diz|dig|cont|mostr)\w* )?(?:o que|que|quais) (?:mudou|mudaram|(?:foram |sao )?as (?:mudancas|melhorias)|(?:voce |vc )?(?:ganhou|trouxe|recebeu|aprendeu)(?: de (?:novo|bom))?|tem de novo|ha de novo|veio de novo|veio|melhorou|as novidades|novidades tem|sao as novidades) (?:em voce|(?:n|d)[ao] (?:sua |nova |ultima |essa |sua nova )*(?:versao|atualizacao)(?: nova)?|nessa (?:versao|atualizacao)(?: nova)?|no jarvis)", n):
+        return abrir_notas, ()
+    if re.fullmatch(r"(?:o )?que (?:e que )?(?:a |sua |essa |nova |ultima )*(?:versao|atualizacao)(?: nova)? (?:trouxe|tem de novo|mudou|melhorou|tem)", n):
+        return abrir_notas, ()
+    if re.fullmatch(r"(?:me )?(?:(?:fala|fale|diz|diga|conta|conte|mostra|mostre) (?:a )?)?(?:(?:qual|que|em que|em qual) )?(?:e )?(?:a )?(?:(?:o )?numero d[ae] )?(?:(?:sua|tua) versao(?: atual)?|versao (?:e )?(?:a )?(?:sua|essa|esta|d[eo] (?:voce|jarvis)|(?:que )?(?:voce|vc|o jarvis) (?:ta|esta|e|usa|roda)(?: (?:usando|rodando|instalad[oa]))?|(?:sua )?(?:atual|instalada)(?: d[eo] (?:voce|jarvis))?)(?: agora)?)|(?:a )?sua versao (?:e|ta) (?:qual|a quanto)|(?:voce|vc|jarvis) (?:e|ta em|esta em) (?:qual|que) versao|(?:qual|que) versao (?:esta|ta) instalada", dele):
+        return dizer_versao, ()
+    return None
+
+SEM_PERGUNTA |= {"verificar_versao", "dizer_versao", "abrir_notas"}
+AJUDA.append(["Minha versão", ["verifique atualizações", "qual é a sua versão?", "abra as notas da versão"]])
+
+#@@ base/instalar_e_abrir.py
 # ---------- janela, instalação e servidor ----------
 def porta_aberta(porta):
     with socket.socket() as s:
@@ -35855,33 +38505,33 @@ def fechar_antigo():
 def instalar():
     if os.name != "nt":
         return print("A instalação é só para Windows.")
+    if not os.path.isfile(os.path.join(PASTA, "jarvis.py")) and not os.environ.pop("JARVIS_ESCOLHIDA", ""):  # primeira vez: a pessoa escolhe onde fica
+        print("Bem-vindo! Vou instalar o Jarvis. Com todas as peças, ele pode ocupar até 3 GB.")
+        d = perguntar_pasta(PASTA, 3_000_000_000, "", argumento("--pasta"))
+        if os.path.normcase(d) != os.path.normcase(PASTA):
+            return subprocess.call([sys.executable, os.path.abspath(__file__), *sys.argv[1:]], env=dict(os.environ, JARVIS_PASTA=d, JARVIS_ESCOLHIDA="1"))
+    elif argumento("--pasta") and os.path.normcase(_destino_certo(argumento("--pasta"))) != os.path.normcase(PASTA):
+        print("O Jarvis já está instalado em", PASTA, "e vou atualizar esse. Para trocar de pasta: python jarvis.py --mudar")
     os.makedirs(PASTA, exist_ok=True)
+    print("Pasta do Jarvis:", PASTA, flush=True)
     fechar_antigo()
     app, ico = os.path.join(PASTA, "jarvis.py"), os.path.join(PASTA, "jarvis.ico")
     if os.path.abspath(__file__).lower() != app.lower():
-        shutil.copyfile(os.path.abspath(__file__), app)
+        try:
+            n = instalar_codigo(os.path.abspath(__file__), app)
+            print(f"Código separado em {n} partes, em {HABILIDADES}", flush=True)
+        except (OSError, ValueError, SyntaxError) as e:  # sem as pastas ele funciona igual, em um arquivo só
+            print("Não consegui separar em pastas; instalei em um arquivo só:", repr(e)[:160])
+            shutil.copyfile(os.path.abspath(__file__), app)
     with open(ico, "wb") as f:  # um .ico com um PNG de 256x256 dentro
         f.write(struct.pack("<HHHBBBBHHII", 0, 1, 1, 0, 0, 0, 0, 1, 32, len(ICONE), 22) + ICONE)
-    py = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    if not os.path.isfile(py):
-        py = sys.executable
-    comando = """$ErrorActionPreference = 'Stop'
-$s = New-Object -ComObject WScript.Shell
-foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
-  $a = $s.CreateShortcut((Join-Path $p 'Jarvis.lnk'))
-  $a.TargetPath = $env:J_PY
-  $a.Arguments = '"' + $env:J_APP + '"'
-  $a.WorkingDirectory = $env:J_DIR
-  $a.IconLocation = $env:J_ICO
-  $a.Save()
-}"""
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", comando],
-                       env=dict(os.environ, J_PY=py, J_APP=app, J_DIR=PASTA, J_ICO=ico))
-    if r.returncode:
+    guardar_lugar()
+    gravar_cmd_mudar()
+    if not criar_atalhos():
         return print("Não consegui criar o atalho. O programa está em", app)
-    print("Instalando a busca de arquivos, o PDF, a memória e o chamado por voz.", flush=True)
+    print("Instalando a busca de arquivos, o PDF, a memória, o chamado por voz e o reconhecimento de botões.", flush=True)
     mostrar = lambda t: print("  " + t, flush=True)
-    certo = {"Arquivos": instalar_everything(mostrar), "PDF": tem_pdf() or instalar_pdf(mostrar), "Memória": instalar_memoria(mostrar), "Chamado": instalar_chamado(mostrar)}
+    certo = {"Arquivos": instalar_everything(mostrar), "PDF": tem_pdf() or instalar_pdf(mostrar), "Memória": instalar_memoria(mostrar), "Chamado": instalar_chamado(mostrar), "Botões": tem_botoes() or instalar_botoes(mostrar)}
     if certo["Chamado"] and "inicio_escolhido" not in ler_config():
         gravar_inicio(True)
         gravar_config(dict(ler_config(), inicio_escolhido=True))
@@ -35896,9 +38546,10 @@ foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFold
                 f(lambda t: print("  " + t, flush=True))
         desligar_ouvidos()
     print("Pronto, senhor. O Jarvis está na área de trabalho e no menu Iniciar.")
-    subprocess.Popen([py, app], cwd=PASTA)
+    subprocess.Popen([_python_janela(), app], cwd=PASTA)
 
 
+#@@ telas/pagina_do_pc.py
 HTML = r"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jarvis</title><link rel="icon" type="image/png" href="/icone.png">
 <style>
 :root{--texto:#d3ebfb;--fraco:#a9cde3;--luz:#8fdcff;--linha:#ffffff24;--caixa:#0b233b;--ligado:#8fdcff24;--px:0px;--py:0px;--ps:1;--pl:620px}
@@ -35916,6 +38567,7 @@ button,a{cursor:pointer}
 #aviso{position:absolute;left:calc(50% + var(--px));bottom:152px;transform:translateX(-50%);width:var(--pl);text-align:center;font-size:19px;line-height:1.35;color:#fff;text-wrap:balance;pointer-events:none;transition:opacity .5s;text-shadow:0 1px 8px #050f1d,0 0 14px #050f1d}
 #aviso.longo{font-size:16px}#aviso.ocioso{color:var(--texto);font-size:16px}
 #parar{position:absolute;left:calc(50% + var(--px));bottom:98px;transform:translateX(-50%);height:42px;padding:0 20px;border:1px solid #ffffff38;border-radius:21px;background:#0b233bcc;opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s}
+#notasversao{margin:auto;box-sizing:border-box;width:min(640px,calc(100vw - 24px));max-width:none;max-height:min(720px,calc(100vh - 32px));outline:0;flex-direction:column;gap:6px;padding:24px 28px;border:1px solid var(--luz);border-radius:22px;background:#071a2ef7;color:var(--texto);font-size:15px;line-height:1.5}#notasversao[open]{display:flex}#notasversao::backdrop{background:#020814b3}#notasversao header{display:flex;align-items:center;justify-content:space-between}#notasversao h1{margin:0;font-size:22px;font-weight:600;color:#fff}#notasversao p{margin:0}#versaoatual{color:#fff}#estadoversao.nova{color:#fff;font-weight:600}#fecharnotas{height:44px;padding:0 14px;border-radius:22px}#fecharnotas:hover{background:#ffffff14;color:#fff}#listanotas{overflow:auto;outline:0;margin-top:8px;padding-right:8px;overflow-wrap:anywhere}#listanotas section{padding:14px 0;border-top:1px solid #ffffff24}#listanotas h2{margin:0 0 2px;font-size:18px;font-weight:600;color:#fff}#listanotas h3{margin:12px 0 2px;font-size:15.5px;font-weight:600;color:#fff}#listanotas small{opacity:.75}#listanotas ul{margin:4px 0;padding-left:20px}#listanotas pre{margin:6px 0;padding:10px 12px;border-radius:10px;background:#ffffff12;white-space:pre-wrap}#listanotas code{font-family:Consolas,monospace;font-size:.93em}#listanotas a{color:inherit;text-decoration:underline}
 #entrada{margin:auto;box-sizing:border-box;width:min(400px,calc(100vw - 24px));max-width:none;outline:0;flex-direction:column;gap:10px;padding:26px 28px;border:1px solid var(--luz);border-radius:22px;background:#071a2ef7;color:var(--texto);font-size:15px}#entrada[open]{display:flex}#entrada::backdrop{background:#020814b3}#entrada b{font-size:19px;font-weight:600;color:#fff}#entrada strong{font-size:44px;font-weight:300;letter-spacing:.06em;color:#fff;font-variant-numeric:tabular-nums}#entrada div{display:flex;gap:10px;margin-top:8px}#entrada button{flex:1;height:46px;border:1px solid #ffffff38;border-radius:23px;color:#fff;font-size:15px}#entrada .forte{border:0;background:var(--luz);color:#050f1d;font-weight:600}@media(max-width:300px){#entrada{gap:5px;padding:14px;font-size:12.5px}#entrada b{font-size:14.5px}#entrada strong{font-size:29px;white-space:nowrap}#entrada div{margin-top:4px}#entrada button{height:36px}}
 .aparelho{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:54px;border-bottom:1px solid #ffffff14;font-size:15px;color:#fff}.aparelho small{display:block!important;margin:0!important}#diario{max-height:300px;overflow-y:auto;margin-top:8px;font-size:14px}#diario p{padding:7px 0;border-bottom:1px solid #ffffff14;overflow-wrap:anywhere}#diario p span{color:var(--fraco)}#diario p.alerta{color:#ff9aa5}
 #telacel{position:absolute;z-index:3;left:26px;top:66px;display:flex;align-items:center;gap:12px;height:44px;padding:0 6px 0 18px;border:1px solid #ffffff2e;border-radius:22px;background:#0b233be6;color:#fff;font-size:14px;white-space:nowrap}#telacel[hidden]{display:none}#telacel i{width:9px;height:9px;border-radius:50%;background:#7ff0b0}#telacel button{height:34px;padding:0 16px;border-radius:17px;background:#c22f3f;color:#fff;font-weight:600}#telacel[data-e=travada] i{background:#ff7d8a}#telacel[data-e=travada] button{background:var(--luz);color:#050f1d}
@@ -36033,13 +38685,14 @@ dialog .caixa{display:flex;flex-direction:row-reverse;justify-content:space-betw
 <section id="seguir" aria-label="A seguir" hidden><h2>A seguir</h2><div id="listaseguir" style="display:contents"></div><button id="veragenda">Ver agenda</button></section>
 <div id="topocartoes" hidden><span></span><button id="fechartodos">Fechar todos</button></div>
 <div id="cartoes"></div>
-<nav id="barra"><button id="mic" class="chave" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Microfone</button><button id="cham" class="chave" aria-pressed="false" title="Atender quando você disser hey Jarvis" hidden>Hey Jarvis</button><button id="vertela" class="chave" aria-pressed="false" title="Acompanhar o programa que você está usando">Ver a tela</button><span></span><button id="verconversa" aria-pressed="false">Conversa</button><button id="preferir">Ajustes</button><button id="canto" title="Ir para o canto da tela" aria-label="Ir para o canto da tela"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 13h5v4h-5z"/></svg></button></nav>
+<nav id="barra"><button id="mic" class="chave" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Microfone</button><button id="cham" class="chave" aria-pressed="false" title="Atender quando você disser hey Jarvis" hidden>Hey Jarvis</button><button id="vertela" class="chave" aria-pressed="false" title="Acompanhar o programa que você está usando">Ver a tela</button><span></span><button id="verconversa" aria-pressed="false">Conversa</button><button id="vernotas" title="Notas da versão">Versão @@VERSAO_JARVIS@@</button><button id="preferir">Ajustes</button><button id="canto" title="Ir para o canto da tela" aria-label="Ir para o canto da tela"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 13h5v4h-5z"/></svg></button></nav>
 <button id="expandir" title="Voltar ao tamanho normal" aria-label="Voltar ao tamanho normal">⤢</button>
 <dialog id="entrada" role="alertdialog" aria-label="Um celular quer entrar" tabindex="-1" autofocus><b>Um celular quer entrar no Jarvis</b><span id="entradaquem"></span><strong id="entradanumero"></strong><span>Só permita se este número for igual ao do celular.</span><div><button type="button" id="negar">Negar</button><button type="button" id="permitir" class="forte">Permitir</button></div></dialog>
 <div id="telacel" role="status" hidden><i></i><span></span><button type="button"></button></div>
 <button id="parar">Parar de falar</button>
 
 <form id="form"><input id="txt" placeholder="Pergunte ou peça algo" autocomplete="off" aria-label="Sua ordem"><button id="enviar" aria-label="Enviar"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
+<dialog id="notasversao" aria-label="Notas da versão"><header><h1>Notas da versão</h1><button type="button" id="fecharnotas">Fechar</button></header><p>Versão instalada: <b id="versaoatual">@@VERSAO_JARVIS@@</b></p><p id="estadoversao" aria-live="polite"></p><div id="listanotas" tabindex="0"></div></dialog>
 <dialog id="preferencias" aria-label="Ajustes" data-secao="dgeral"><header><h1>Ajustes</h1><input id="buscaajuste" placeholder="Procurar um ajuste" aria-label="Procurar um ajuste" autocomplete="off"><button type="button" id="fecharpref">Fechar</button></header>
 <div id="corpo"><nav id="secoes" aria-label="Seções dos ajustes"><button type="button" data-secao="dgeral">Geral</button><button type="button" data-secao="dvoz" id="ajustar">Voz</button><button type="button" data-secao="dmaos">Mãos e ouvidos</button><button type="button" data-secao="dcham">Chamado por voz</button><button type="button" data-secao="dzap">WhatsApp</button><button type="button" data-secao="diphone">iPhone</button><button type="button" data-secao="dspotify">Spotify</button><button type="button" data-secao="dcerebro">Cérebro</button><button type="button" data-secao="consultas">Consultas</button><button type="button" data-secao="outrasias">Imagens e outras IAs</button></nav><div id="folhas">
 <form method="dialog" id="fpref">
@@ -36069,7 +38722,7 @@ dialog .caixa{display:flex;flex-direction:row-reverse;justify-content:space-betw
 <small><b id="qtcontatos"></b> <button type="button" class="link" id="importar">importar agenda (.vcf)</button> <button type="button" class="link" id="tirarcontatos" hidden>apagar</button><input type="file" id="arqcontatos" accept=".vcf,text/vcard" hidden><br>
 No <button type="button" class="link" data-abrir="https://www.icloud.com/contacts">iCloud</button>, selecione todos os contatos e escolha “Exportar vCard”. A lista fica só neste PC.</small>
 <label class="caixa"><input type="checkbox" id="plerzap">Ler em voz alta as mensagens que chegarem</label>
-<label>Apelidos, se quiser: nome = número com DDD<textarea id="pcontatos" rows="3" autocomplete="off" spellcheck="false" placeholder="Mãe = 11 99999-0000" class="campo" style="resize:vertical;font:inherit"></textarea></label>
+<label>Apelidos, se quiser: nome = número com DDD<textarea id="pcontatos" rows="3" autocomplete="off" spellcheck="false" placeholder="Mãe = 16 99999-0000" class="campo" style="resize:vertical;font:inherit"></textarea></label>
 <small>O Jarvis só envia depois do seu sim. Precisa do aplicativo do WhatsApp neste PC, com as notificações ligadas.</small></details>
 <details id="diphone"><summary>iPhone</summary>
 <label class="caixa"><input type="checkbox" id="pcel">Receber lembretes e alertas no celular</label>
@@ -36446,7 +39099,7 @@ function naTela(t){if(t.voz){volumeVoz=Math.min(2.5,Math.max(.1,t.voz.em?t.voz.e
  if(/^timer/.test(t.fechar||""))[...abertos].filter(([,e])=>e.dataset.tipo=="timer").forEach(([k])=>fecharCartao(k));else if(t.fechar)fecharCartao(t.fechar);
  if(t.timer){const ts=[...abertos].filter(([,e])=>e.dataset.tipo=="timer");if(!ts.length)dizer("Não há nenhum timer correndo, senhor.");else if(t.timer=="parar"){ts.forEach(([k])=>fecharCartao(k));dizer("Timer cancelado, senhor.")}else{const [mi,se]=(ts[0][1].querySelector(".grande")?.textContent||"0:00").split(":").slice(-2).map(Number);dizer("Faltam "+(mi?mi+(mi==1?" minuto":" minutos")+(se?" e ":""):"")+(se||!mi?se+(se==1?" segundo":" segundos"):"")+", senhor.")}}
  if(t.rapidez){rapidezVoz=t.rapidez;try{localStorage.setItem("rapidezvoz",rapidezVoz)}catch(e){}}
- if(["preferir","ajustar","verconversa"].includes(t.abrir)&&!(t.abrir=="verconversa"&&abertos.has("conversa")))$(t.abrir).click()}
+ if(["preferir","ajustar","verconversa","vernotas"].includes(t.abrir)&&!(t.abrir=="verconversa"&&abertos.has("conversa")))$(t.abrir).click()}
 // O som começa a tocar enquanto o resto ainda está chegando
 async function buscarVoz(texto,sinal){const r=await enviarJson("/voz",{texto},{signal:sinal});if(!r.ok)throw Error((await r.json()).erro);
  const a={partes:[],chegou:0,fim:false,acorda:null},leitor=r.body.getReader();a.parar=()=>leitor.cancel().catch(()=>{});let sobra=new Uint8Array(0);
@@ -36833,6 +39486,10 @@ async function lerPreferencias(){const p=await(await fetch("/preferencias")).jso
  $("passocel").hidden=!p.celular;$("canal").textContent=p.canal;$("passofalar").hidden=!p.celular_falar;$("endcel").textContent=p.celular_endereco;$("chavecel").textContent="";$("avisosiri").hidden=true;mostrarAparelhos(p.aparelhos);if($("ddiario").open)lerDiario();$("linhafora").hidden=$("linhatelacel").hidden=!p.celular_falar;mostrarTelaCel({...telaCel,bloqueada:!p.tela_celular});$("pfora").checked=p.celular_fora;mostrarFora(p);$("codigocel").hidden=true;$("vercodigo").textContent="mostrar código";
  for(const[q,v]of[["celular",p.canal||p.celular_falar||p.aparelhos?.length]])document.querySelector(`[data-tirar=${q}]`).hidden=!v;
  $("estadonotif").replaceChildren({negado:"O Windows não deu acesso. Libere em Configurações > Privacidade > Notificações.",erro:"O Windows não aceitou a leitura neste computador."}[p.estado]||"",...p.mudos.length?[`Silenciados: ${p.mudos.join(", ")}. `,cria("button",{type:"button",className:"link",textContent:"voltar a avisar",onclick(){$("fpref").mudos=[];this.parentNode.textContent="Salve para voltar a avisar de todos."}})]:[])}
+// Notas da versão: o texto vem do GitHub e só entra na tela como texto, nunca como código
+function linhaDeNota(t){const l=[];let i=0;for(const m of t.matchAll(/\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g)){l.push(t.slice(i,m.index));l.push(m[1]!=null?cria("b",{textContent:m[1]}):m[2]!=null?cria("code",{textContent:m[2]}):cria("a",{textContent:m[3],href:m[4],target:"_blank",rel:"noopener noreferrer"}));i=m.index+m[0].length}l.push(t.slice(i));return l}
+function desenharNotas(md){const s=[];let ul=null,pre=null;for(const bruta of String(md||"").replace(/<!--[\s\S]*?-->/g,"").split(/\r?\n/)){if(/^\s*```/.test(bruta)){if(pre)pre=null;else s.push(pre=cria("pre"));ul=null;continue}if(pre){pre.textContent+=bruta+"\n";continue}const l=bruta.replace(/!\[[^\]]*\]\([^)]*\)|<[^>]+>/g,"").trim();let m;if(!l||/^[-*_]{3,}$/.test(l)){if(l)ul=null;continue}if(m=l.match(/^#{1,6}\s+(.*)/)){ul=null;s.push(cria("h3",{},...linhaDeNota(m[1])))}else if(m=l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/)){if(!ul)s.push(ul=cria("ul"));ul.append(cria("li",{},...linhaDeNota(m[1])))}else{ul=null;s.push(cria("p",{},...linhaDeNota(l.replace(/^>\s*/,""))))}}return s}
+$("vernotas").onclick=async()=>{const e=$("estadoversao"),l=$("listanotas");e.className="";e.textContent="Buscando no GitHub…";l.replaceChildren();if(!$("notasversao").open)$("notasversao").showModal();try{const r=await(await fetch("/notas-da-versao",{signal:AbortSignal.timeout(20000)})).json();if(r.erro)throw Error(r.erro);$("versaoatual").textContent=r.atual;e.textContent=r.estado+(r.nova?' Para atualizar, peça: "verifique atualizações".':"");if(r.nova)e.className="nova";l.replaceChildren(...r.lista.map(v=>{const nome=v.nome&&!v.nome.includes(v.versao)?" · "+v.nome:"",d=v.data.split("-").reverse().join("/");return cria("section",{},cria("h2",{textContent:"Versão "+v.versao+nome}),cria("small",{textContent:[d,v.versao==r.atual?"instalada":v.versao==r.nova?"nova":""].filter(Boolean).join(" · ")}),...(v.notas.trim()?desenharNotas(v.notas):[cria("p",{textContent:"Sem notas nesta versão."})]))}))}catch(x){e.textContent=x.name=="TimeoutError"?"O GitHub demorou demais. Tente de novo.":x.message||"Não consegui buscar as notas."}};$("fecharnotas").onclick=()=>$("notasversao").close();
 $("preferir").onclick=()=>{$("respref").textContent="";$("fpref").mudos=null;lerPreferencias().catch(()=>$("respref").textContent="Perdi contato com o programa. Feche e abra o Jarvis.");mostrarSecao("dgeral");$("preferencias").showModal()};
 $("fecharpref").onclick=()=>$("preferencias").close();$("verajuda").onclick=()=>{$("preferencias").close();ordem("ajuda")};
 $("fpref").onsubmit=async e=>{e.preventDefault();$("respref").textContent="salvando…";
@@ -36869,6 +39526,7 @@ let lembrado="";try{lembrado=localStorage.getItem("mic")||""}catch(e){}
 if(lembrado=="1")navigator.permissions.query({name:"microphone"}).then(p=>{if(p.state=="granted")ligar()}).catch(()=>{});
 </script></body></html>
 """
+#@@ base/painel.py
 ICONE = base64.b64decode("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")
 PARADO = [0]  # voltas do relógio sem nenhum sinal da janela
 
@@ -36901,7 +39559,7 @@ class Painel(BaseHTTPRequestHandler):
             return self.send_error(403)
         PARADO[0] = 0
         if self.path == "/":
-            self.enviar(HTML, "text/html; charset=utf-8")
+            self.enviar(HTML.replace("@@VERSAO_JARVIS@@", versao_atual()), "text/html; charset=utf-8")
         elif self.path == "/icone.png":
             self.enviar(ICONE, "image/png")
         elif self.path.startswith("/imagem/"):
@@ -36916,11 +39574,13 @@ class Painel(BaseHTTPRequestHandler):
             ok, porque, e = situacao_chamado()
             self.enviar({"instalado": tem_chamado(), "ok": ok, "porque": porque, **ler_ajustes_chamado(), "estado": e.get("estado", ""), "microfone_em_uso": e.get("microfone", ""), "microfones": (falar_vigia("microfones", 6).get("lista") or []) if self.headers.get("X-Lista") else [], "baixando": PECAS["chamado"]})
         elif self.path == "/pulso":
-            novos = [AVISOS.pop(0) for _ in range(len(AVISOS))]
+            novos = avisos_no_prazo()
             self.enviar(dict(ESTADO, ia=estado_ia(), pendente=any(p["vale"] and p is not IAS["site"] for p in IAS["pedidos"]), avisos=novos, celular=round(_falta_do_roxo() * 1000), perto=usando_celular(), telacel=situacao_da_tela(), tela=acompanhando(), minimizada=grande_minimizada()))
         elif self.path.startswith("/spotify?"):  # volta da página de autorização do Spotify
             self.enviar("<!DOCTYPE html><meta charset=utf-8><title>Spotify</title><body style='background:#050f1d;color:#d3ebfb;font:18px Segoe UI,sans-serif;padding:15vh 10vw'>"
                         + spotify_voltou(self.path.split("?", 1)[1]), "text/html; charset=utf-8")
+        elif self.path == "/notas-da-versao":
+            self.enviar(notas_da_versao())
         elif self.path == "/diario":
             self.enviar(diario())
         elif self.path == "/preferencias":  # chaves nunca voltam para a tela
@@ -37298,18 +39958,64 @@ class Painel(BaseHTTPRequestHandler):
         gravar_config(c)
         self.enviar({"ok": True})
 
+#@@ base/registro.py
+# ---------- o jarvis.log ----------
+class Registro:
+    """O jarvis.log: cada linha com dia e hora, e as últimas aberturas guardadas. Antes ele era apagado a cada abertura, com a prova do defeito junto."""
+    encoding, errors = "utf-8", "replace"
+    LIMITE, SOBRA = 300_000, 150_000
+
+    def __init__(self, arq):
+        self.trava, self.meio = threading.RLock(), False
+        with contextlib.suppress(OSError):  # se outra cópia estiver usando, fica para a próxima
+            if os.path.getsize(arq) > self.LIMITE:
+                with open(arq, "rb") as f:
+                    f.seek(-self.SOBRA, 2)
+                    fim = f.read().split(b"\n", 1)[-1]
+                with open(arq, "wb") as f:
+                    f.write(fim)
+        self.f = open(arq, "a", encoding="utf-8", errors="replace", buffering=1)
+
+    def write(self, t):
+        t = str(t)
+        with self.trava:
+            for parte in t.splitlines(True):
+                if not self.meio and parte.strip():
+                    self.f.write(f"{datetime.now():%d/%m %H:%M:%S} ")
+                self.f.write(parte)
+                self.meio = not parte.endswith("\n")
+        return len(t)
+
+    def flush(self):
+        self.f.flush()
+
+    def fileno(self):
+        return self.f.fileno()
+
+    def isatty(self):
+        return False
+
+#@@ base/abertura.py
 CHAVES = "https://fish.audio/app/api-keys/"
 
 def main():
     if "--instalar" in sys.argv:
         return instalar()
+    if "--mudar" in sys.argv:
+        return sys.exit(mudar_de_lugar(argumento("--mudar")))
+    if "--so-codigo" in sys.argv:
+        return sys.exit(so_codigo())
+    if "--arrumar-lugar" in sys.argv:
+        return sys.exit(arrumar_lugar())
+    if "--versao" in sys.argv:
+        return print("Jarvis", versao_atual(), "em", PASTA)
     if "--testar-chamado" in sys.argv:
         return testar_chamado()
     if "--testar" in sys.argv:
         return testar()
     if sys.stdout is None or "--chamado" in sys.argv:  # aberto pelo atalho ou pelo chamado: os avisos de erro vão para um arquivo, sem perguntas nem respostas
         os.makedirs(PASTA, exist_ok=True)
-        sys.stdout = sys.stderr = open(os.path.join(PASTA, "jarvis.log"), "w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = Registro(os.path.join(PASTA, "jarvis.log"))
     canto, chamaram = "--canto" in sys.argv, "--chamado" in sys.argv
     servidor = None if porta_aberta(PORTA) else abrir_servidor()
     if not servidor and chamaram:  # outro pedido chegou antes: nunca duas cópias
@@ -37321,6 +40027,7 @@ def main():
             esperar_janela("canto" if canto else "normal")
         return
     aplicar_pessoal()
+    contar_atualizacao()
     esquecer_antigos()
     limpar_retirados()
     if os.path.isdir(pasta_extensao()):  # já instalada: mantém os arquivos na versão deste programa
@@ -37329,6 +40036,7 @@ def main():
     threading.Thread(target=cuidar_do_chamado, daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(25), fatos_mem(), ESTADO["ia"] == "pronta" and vetorizar_pendentes()), daemon=True).start()
     threading.Thread(target=preparar_ia, daemon=True).start()
+    threading.Thread(target=cuidar_da_ia, daemon=True).start()
     threading.Thread(target=aquecer_gemini, daemon=True).start()
     threading.Thread(target=vigiar, daemon=True).start()
     threading.Thread(target=cuidar, daemon=True).start()
@@ -37350,7 +40058,7 @@ def main():
     abrir_painel()
     if canto:
         threading.Thread(target=esperar_janela, args=("canto",), daemon=True).start()
-    print("Jarvis aberto. Ele encerra sozinho uns minutos depois de fechar a janela.")
+    print("==== Jarvis aberto. Ele encerra sozinho uns minutos depois de fechar a janela.")
     try:
         while PARADO[0] < 36 or ler_config().get("celular_falar"):  # 3 minutos sem a janela; com o celular ligado, continua atendendo
             if SAIR_JA.wait(5):
@@ -37366,6 +40074,7 @@ def main():
     Concha.fechar()
     desligar_voz_local()
     desligar_ouvidos()
+    desligar_botoes()
     fechar_maos()
     for modelo in filter(None, (ESTADO["modelo"], MODELO_MEMORIA if time.time() - MEM.get("usou", 0) < 330 else None)):  # libera a placa de vídeo e a memória
         try:
